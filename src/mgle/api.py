@@ -1,7 +1,11 @@
 """實作契約 —— 測試先行時唯一被測試引用的表面。
 
-本模塊**只聲明接口,不含實作**。所有函數體一律 `raise NotImplementedError`,
-每條都註明它必須滿足的 spec 章節與 INV 編號。
+本模組是**契約**:每個名字底下的 docstring 註明它必須滿足的 spec 章節與 INV 編號,
+函數體則一律是一行 —— 委派給實作模組,或在該層尚未實作時 `raise NotImplementedError`。
+如此 api.py 始終是整份契約的可讀索引,數學留在各自聚焦的模組裡。
+
+目前狀態:**T0、T1 已實作**(`mgle.gle`、`mgle.assign`、`mgle.coarse`、
+`mgle.integrator`);T2 的 Sinkhorn + 隱式微分路徑仍為宣告。
 
 之所以先凍結這層契約再寫實作:§10 的 T1/T2 是整套驗收裡**唯一還存在精確守恆量**
 的窗口(`Γ ≠ 0` 之後能量不再守恆,該手段即永久失效),而能否在那個窗口裡
@@ -21,7 +25,10 @@ from typing import Callable, Protocol, Union
 
 import jax
 
+from mgle import assign as _assign
+from mgle import coarse as _coarse
 from mgle import gle as _gle
+from mgle import integrator as _integrator
 
 Array = jax.Array
 
@@ -100,11 +107,18 @@ class State:
     """被積分的自由度(INV-1)。
 
     `(Q, P)` 不在此處 —— 粗粒變量永遠是 `(q, p)` 的函數,不獨立積分。
+
+    註冊為 pytree,故可直接當 `lax.scan` 的 carry。三個欄位全是 data field,
+    沒有 meta field —— §2.1 的形狀恆定(固定 `M_max` + 平滑佔據度)正是為了讓這裡
+    不需要任何隨 `M` 變動的靜態元資料,JIT 因而只編譯一次。
     """
 
     q: Array           # (N, dim)
     p: Array           # (N, dim)
     s: Array           # (M_max, d_s) 輔助記憶變量
+
+
+jax.tree_util.register_dataclass(State, data_fields=["q", "p", "s"], meta_fields=[])
 
 
 # ---------------------------------------------------------------- 軟分配
@@ -178,12 +192,12 @@ def assignment_weights(assignment, q: Array) -> Array:
     動態模式下須對 `q` 可微且梯度完整(INV-2);`epsilon > 0` 使計劃**結構性稠密**,
     任何 `w_iI` 只指數衰減、不精確為零(§2.1)。
     """
-    raise NotImplementedError("§4.1–§4.3 軟分配層")
+    return _assign.weights(assignment, q)
 
 
 def cell_mass(w: Array) -> Array:
     """`m_I = Σ_i w_iI`,形狀 (M_max,)。§2.2。"""
-    raise NotImplementedError("§2.2 單元質量")
+    return _coarse.cell_mass(w)
 
 
 def cell_coordinate(w: Array, q: Array, cg: CGParams) -> Array:
@@ -195,7 +209,7 @@ def cell_coordinate(w: Array, q: Array, cg: CGParams) -> Array:
     **`ε_reg` 是必要條件而非修飾**:`m_I = 0` 時 `μ_I/m_I` 在 IEEE754 下得 `0/0 = NaN`,
     而 `NaN × h(0) = NaN`,不是零 —— 門控消不掉浮點奇異點。
     """
-    raise NotImplementedError("§2.2 粗粒座標")
+    return _coarse.cell_coordinate(w, q, cg)
 
 
 def occupancy_gate(m: Array, m_c: float) -> Array:
@@ -205,7 +219,7 @@ def occupancy_gate(m: Array, m_c: float) -> Array:
     `d√h/dm = h'/(2√h)` 在 `m → 0` 處發散,而 `ε > 0` 使任意小的 `m` 必然存在,
     反傳時必然踩到。§11-5 另證階數對 `ε_reg` 破缺量級無影響 —— 兩條推理不衝突。
     """
-    raise NotImplementedError("§2.2 佔據度門控")
+    return _coarse.occupancy_gate(m, m_c)
 
 
 def coarse_potential(q: Array, model: Model) -> Array:
@@ -215,12 +229,12 @@ def coarse_potential(q: Array, model: Model) -> Array:
     耦合層有意義。若連 `V_eff` 一併跳過,殘餘質量對應的粒子懸空、力不完整,
     比溫度漂移更基礎的破壞(INV-8)。
     """
-    raise NotImplementedError("§2.2 粗粒勢能貢獻")
+    return _coarse.coarse_potential(q, model)
 
 
 def kinetic_energy(state: State, model: Model) -> Array:
     """`Σ_i |p_i|² / (2 m_i)`,標量。"""
-    raise NotImplementedError("動能")
+    return _coarse.kinetic_energy(state, model)
 
 
 def total_energy(state: State, model: Model) -> Array:
@@ -230,7 +244,7 @@ def total_energy(state: State, model: Model) -> Array:
 
     `s` 不進入本式:`g = 0` 時 `s` 與 `(q,p)` 完全解耦。
     """
-    raise NotImplementedError("§2.2 + §5 總能量")
+    return _coarse.total_energy(state, model)
 
 
 def forces(state: State, model: Model) -> Array:
@@ -239,12 +253,12 @@ def forces(state: State, model: Model) -> Array:
     **必須與 `total_energy` 是同一個 `H`。** 動態模式下須含 `(∂w/∂q)ᵀ ∂V/∂w`
     整條鏈;鏈上任一環被 detach,力即不再保守,能量單調漂移(INV-2)。
     """
-    raise NotImplementedError("§2.2 + INV-2 力")
+    return _coarse.forces(state, model)
 
 
 def total_momentum(state: State) -> Array:
     """`Σ_i p_i`,形狀 (dim,)。**近似**守恆量 —— 破缺 `O(ε_reg/m_c)`(§2.2、§9.1)。"""
-    raise NotImplementedError("§9.1 總動量診斷")
+    return _coarse.total_momentum(state)
 
 
 def baoab_step(state: State, model: Model, dt: float, key: Array) -> State:
@@ -258,7 +272,7 @@ def baoab_step(state: State, model: Model, dt: float, key: Array) -> State:
 
     `g = 0` 時 `(q,p)` 子系統退化為精確的辛 Verlet,且與 `key` 完全無關。
     """
-    raise NotImplementedError("§6.1 BAOAB")
+    return _integrator.baoab_step(state, model, dt, key)
 
 
 # ---------------------------------------------------------------- GLE 結構

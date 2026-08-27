@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -173,13 +175,61 @@ def test_no_secular_energy_drift(toy, long_run):
     assert frac < DRIFT_TOL, f"累積漂移 {frac:.3g} 超過 {DRIFT_TOL}: {fit}"
     assert not fit.significant, f"{fit};累積漂移 {frac:.3g}"
 
+# ---------------------------------------------------------------- 動量
+
+EPS_SCAN = (2.0, 1.0, 0.5)
+
+
+def _model_with_eps(toy, scale: float):
+    cg = dataclasses.replace(toy.cg, eps_reg=toy.cg.eps_reg * scale)
+    return dataclasses.replace(systems.make_dynamic_model(toy, g=0.0), cg=cg)
+
+
+def test_residual_total_force_is_exactly_the_eps_reg_breaking(toy, state0):
+    """殘餘總力在 `ε_reg → 0` 時消失,且對 `ε_reg` 嚴格線性。
+
+    判據與 T1 同一條(理由見 `test_t1_frozen_w.py` 裡的推導:顯著性檢定沒有尺度,
+    而 `ε_reg` 破缺的期望值真的不是零,於是 `z` 隨 `√T` 成長,測到的是軌跡長度)。
+
+    但**在 T2 這條更強**:動態模式下總力還多一條 `(∂w/∂q)ᵀ ∂V/∂w` 的貢獻。
+    `ε_reg = 0` 時 `U(q+c) = U(q)` 逐字成立(cost 只依賴相對位置 ⟹ `w` 平移不變;
+    `V_eff` 只依賴相對位置 ⟹ 粗粒層平移不變),故由 Noether,**兩條路徑的總力
+    必須各自相消到機器精度**。隱式微分若把 `∂w/∂q` 算錯一個常數因子,前向的 `w`
+    完全正常、能量守恆測試也未必抓得到,但這裡的相消會壞掉。
+    """
+    F0 = api.forces(state0, _model_with_eps(toy, 0.0))
+    residual0 = float(jnp.linalg.norm(jnp.sum(F0, axis=0)))
+    scale0 = float(jnp.linalg.norm(F0))
+    assert residual0 / scale0 < 1e-13, (
+        f"ε_reg=0 時殘餘總力仍有 {residual0:.3e}(力的量級 {scale0:.3e})—— "
+        "平移不變性在某處被破壞,首先查 cost 是否只依賴相對位置、"
+        "以及 ∂w/∂q 那條路徑"
+    )
+
+    ratios = []
+    for s in EPS_SCAN:
+        model = _model_with_eps(toy, s)
+        F = api.forces(state0, model)
+        ratios.append(float(jnp.linalg.norm(jnp.sum(F, axis=0))) / model.cg.eps_reg)
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.05, f"|ΣF|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
+
 
 @pytest.mark.slow
-def test_total_momentum_has_no_significant_slope(toy, long_run):
-    """§9.1:檢斜率,不是瞬時偏離量。"""
-    for axis in range(long_run.momentum.shape[1]):
-        fit = stats.hac_slope(long_run.t, long_run.momentum[:, axis])
-        assert not fit.significant, f"軸 {axis} 動量斜率顯著:{fit}"
+def test_momentum_drift_scales_linearly_with_eps_reg(toy, state0, key):
+    """軌跡層的同一條歸因。"""
+    n = int(round(40.0 / DT_LONG))
+    ratios = []
+    for s in EPS_SCAN:
+        model = _model_with_eps(toy, s)
+        traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
+        slope = np.array([stats.hac_slope(traj.t, traj.momentum[:, a]).slope
+                          for a in range(traj.momentum.shape[1])])
+        ratios.append(float(np.linalg.norm(slope)) / model.cg.eps_reg)
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.10, f"|斜率|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
 
 
 # ---------------------------------------------------------------- 陰性對照
