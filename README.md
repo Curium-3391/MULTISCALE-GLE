@@ -1,77 +1,77 @@
-# 多尺度可微模拟器
+# 多尺度可微模擬器
 
-细粒度粒子系统 + 可学习跨尺度粗粒化 + 长时程稳定积分。
+細粒度粒子系統 + 可學習跨尺度粗粒化 + 長時程穩定積分。
 
-- **[`CLAUDE.md`](./CLAUDE.md)** —— 八条不可协商约束(INV)。动手改任何东西之前先读。
-- **[`MULTISCALE_GLE_SPEC.md`](./MULTISCALE_GLE_SPEC.md)** —— 架构 SPEC。
-- `src/mgle/api.py` —— 实作契约。**目前只有接口,尚无实作。**
-- `tests/` —— 验收测试。**已完成 calibration / T0 / T1 / T2 三层。**
+- **[`CLAUDE.md`](./CLAUDE.md)** —— 八條不可協商約束(INV)。動手改任何東西之前先讀。
+- **[`MULTISCALE_GLE_SPEC.md`](./MULTISCALE_GLE_SPEC.md)** —— 架構 SPEC。
+- `src/mgle/api.py` —— 實作契約。**目前只有接口,尚無實作。**
+- `tests/` —— 驗收測試。**已完成 calibration / T0 / T1 / T2 三層。**
 
-## 目前的状态:测试先行
+## 目前的狀態:測試先行
 
-依 INV-6,T1、T2 的能量守恒测试先于实作写成。这不是风格偏好:
+依 INV-6,T1、T2 的能量守恆測試先於實作寫成。這不是風格偏好:
 
-`g = 0` 是整套验收里**唯一还存在精确守恒量**的窗口。一旦 `Γ ≠ 0`,`H` 不再守恒,
-一个 detach 掉的 `w`(INV-2)造成的单调能量漂移,就与真实的物理耗散在观测上不可
-分辨 —— 力的 bug 会被伪装成物理,不可证伪。所以能在这个窗口里问出口的问题,
-必须在窗口关上之前问完。
+`g = 0` 是整套驗收裡**唯一還存在精確守恆量**的窗口。一旦 `Γ ≠ 0`,`H` 不再守恆,
+一個 detach 掉的 `w`(INV-2)造成的單調能量漂移,就與真實的物理耗散在觀測上不可
+分辨 —— 力的 bug 會被偽裝成物理,不可證偽。所以能在這個窗口裡問出口的問題,
+必須在窗口關上之前問完。
 
-反过来,先写实作再补测试会让这个窗口自己关上:`H` 与力极易分别以两条代码路径算出,
-T2 于是退化成自洽性检查,测不出任何 detach。契约(`src/mgle/api.py`)先冻结,
-就是为了让「同一个 `H`」与「由该 `H` 求得的力」成为两个可分别取用、可互相验证的量。
+反過來,先寫實作再補測試會讓這個窗口自己關上:`H` 與力極易分別以兩條程式碼路徑算出,
+T2 於是退化成自洽性檢查,測不出任何 detach。契約(`src/mgle/api.py`)先凍結,
+就是為了讓「同一個 `H`」與「由該 `H` 求得的力」成為兩個可分別取用、可互相驗證的量。
 
-## 跑测试
+## 跑測試
 
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/python -m pytest tests            # 全部
-.venv/bin/python -m pytest tests -m "not slow"   # 跳过长轨迹
+.venv/bin/python -m pytest tests -m "not slow"   # 跳過長軌跡
 ```
 
-现况:calibration 层 6 项全绿,T0/T1/T2 因 `NotImplementedError` 全红 —— 这是预期的。
+現況:calibration 層 6 項全綠,T0/T1/T2 因 `NotImplementedError` 全紅 —— 這是預期的。
 
-## 层序门禁(INV-6 的机械化)
+## 層序門禁(INV-6 的機械化)
 
-`tests/conftest.py` 把测试顺序钉进 runner:**前一层有任何失败,后面各层直接 skip**。
+`tests/conftest.py` 把測試順序釘進 runner:**前一層有任何失敗,後面各層直接 skip**。
 
 ```
 CALIBRATION → T0 → T1 → T2 → T3 → T4 → T5
 ```
 
-写成人类流程它会被绕过 —— CI 一次跑全部,T3 的温度偏差与 T1 的力 bug 同时飘红,
-读的人自然从最贵的那条开始查。
+寫成人類流程它會被繞過 —— CI 一次跑全部,T3 的溫度偏差與 T1 的力 bug 同時飄紅,
+讀的人自然從最貴的那條開始查。
 
-`CALIBRATION` 层排在最前且不依赖 `mgle`:它在已知好的输入上验工具不误报,在已知坏的
-输入上验工具不漏报。一个测不出漂移的漂移测试,和一个真的通过了的测试,在 CI 面板上
-长得一模一样。这一层绿了,下面各层的红才可信。
+`CALIBRATION` 層排在最前且不依賴 `mgle`:它在已知好的輸入上驗工具不誤報,在已知壞的
+輸入上驗工具不漏報。一個測不出漂移的漂移測試,和一個真的通過了的測試,在 CI 面板上
+長得一模一樣。這一層綠了,下面各層的紅才可信。
 
-## 实作顺序建议
+## 實作順序建議
 
-按层序补 `src/mgle/api.py` 的函数即可,每补一层就多一层由红转绿:
+按層序補 `src/mgle/api.py` 的函數即可,每補一層就多一層由紅轉綠:
 
-| 层 | 需要的 api 函数 |
+| 層 | 需要的 api 函數 |
 |---|---|
 | T0 | `gle_drift_matrix`、`gle_diffusion_matrix`、`stationary_covariance`、`sample_s` |
-| T1 | `assignment_weights`(仅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` |
-| T2 | `assignment_weights` 的 Sinkhorn + 隐式微分路径(§4.1–§4.3) |
+| T1 | `assignment_weights`(僅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` |
+| T2 | `assignment_weights` 的 Sinkhorn + 隱式微分路徑(§4.1–§4.3) |
 
-## 测试反馈回 spec 的部分(均已回写)
+## 測試反饋回 spec 的部分(均已回寫)
 
-写断言的过程浮出三件事,都已进 SPEC,列在这里是为了让读程式码的人知道该往哪一节看:
+寫斷言的過程浮出三件事,都已進 SPEC,列在這裡是為了讓讀程式碼的人知道該往哪一節看:
 
-1. **`⟨ssᵀ⟩` 的记号已统一为 `P`** —— §5.3 新增「记号约定」,钉死 `P ≡ ⟨ssᵀ⟩ = k_BT·I`,
-   并加了「断言写在 Lyapunov 方程上、不要硬写 `k_BT·I`」的实作提示(`Σ` 被误独立学习时,
-   硬写常数的版本会静默通过)。见 `tests/test_t0_precondition.py`。
+1. **`⟨ssᵀ⟩` 的記號已統一為 `P`** —— §5.3 新增「記號約定」,釘死 `P ≡ ⟨ssᵀ⟩ = k_BT·I`,
+   並加了「斷言寫在 Lyapunov 方程上、不要硬寫 `k_BT·I`」的實作提示(`Σ` 被誤獨立學習時,
+   硬寫常數的版本會靜默通過)。見 `tests/test_t0_precondition.py`。
 
-2. **`V_eff` 只依赖粗粒单元之间的相对位置** —— §2.2 新增「`V_eff` 的硬性要求」,
-   明列为 §9.1 动量诊断与 §11-5 量级断言的**隐含前提**,并要求在实作中显式测试。
-   见两个 `test_coarse_potential_is_translation_invariant`。
+2. **`V_eff` 只依賴粗粒單元之間的相對位置** —— §2.2 新增「`V_eff` 的硬性要求」,
+   明列為 §9.1 動量診斷與 §11-5 量級斷言的**隱含前提**,並要求在實作中顯式測試。
+   見兩個 `test_coarse_potential_is_translation_invariant`。
 
-3. **`ε` 的上界** —— §4.1 只规定了 `ε` 的下界侧(`ε → 0` 时可微性消失)。
-   T2 的前提检查 `‖∂w/∂q‖/‖w‖ > 1e-3` 是从测试那头反推出的**上界**侧:`ε` 大到
-   `∂w/∂q` 消失时,软分配实质退化成均匀分配,同时 T2 全层变成恒真测试。
-   1e-3 是照玩具体系订的经验代理,不是可移植的物理量;已列入 §4.5 待实测回填项,
-   与 `δ_w`、漂移阈值并列。
+3. **`ε` 的上界** —— §4.1 只規定了 `ε` 的下界側(`ε → 0` 時可微性消失)。
+   T2 的前提檢查 `‖∂w/∂q‖/‖w‖ > 1e-3` 是從測試那頭反推出的**上界**側:`ε` 大到
+   `∂w/∂q` 消失時,軟分配實質退化成均勻分配,同時 T2 全層變成恆真測試。
+   1e-3 是照玩具體系訂的經驗代理,不是可移植的物理量;已列入 §4.5 待實測回填項,
+   與 `δ_w`、漂移閾值並列。
 
-§15 记录了流程层面的教训(契约先冻结、校准层、INV-6 机械化、各层关键断言、以及
-步长窗口那条已知限制)。
+§15 記錄了流程層面的教訓(契約先凍結、校準層、INV-6 機械化、各層關鍵斷言、以及
+步長窗口那條已知限制)。

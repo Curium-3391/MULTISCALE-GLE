@@ -1,13 +1,13 @@
-"""校准用的参照系统 —— 只有 numpy,不碰 mgle。
+"""校準用的參照系統 —— 只有 numpy,不碰 mgle。
 
-用途:在 mgle 还没有实作、T1/T2 必然全红的阶段,先证明**量测工具本身是对的**。
-一个测不出漂移的漂移测试,和一个通过的测试在 CI 面板上长得一模一样,而
-INV-6 的整个立论就是「不可证伪的测试等于没有测试」。故:
+用途:在 mgle 還沒有實作、T1/T2 必然全紅的階段,先證明**量測工具本身是對的**。
+一個測不出漂移的漂移測試,和一個通過的測試在 CI 面板上長得一模一樣,而
+INV-6 的整個立論就是「不可證偽的測試等於沒有測試」。故:
 
-* 谐振子 + Velocity Verlet —— 已知答案:有界振荡、2 阶、无久期漂移。工具若在这里
-  报出漂移或非 2 阶,是工具坏了。
-* 同一谐振子 + 显式 Euler —— 已知答案:能量指数发散。工具若在这里报不出显著斜率,
-  说明它没有分辨力,拿去测 T1/T2 只会给出安慰性的绿。
+* 諧振子 + Velocity Verlet —— 已知答案:有界振盪、2 階、無久期漂移。工具若在這裡
+  報出漂移或非 2 階,是工具壞了。
+* 同一諧振子 + 顯式 Euler —— 已知答案:能量指數發散。工具若在這裡報不出顯著斜率,
+  說明它沒有分辨力,拿去測 T1/T2 只會給出安慰性的綠。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ __all__ = ["harmonic_verlet", "harmonic_euler", "ar1_series", "verlet_fine_only"
 
 
 def harmonic_verlet(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
-    """1D 谐振子 `H = p²/2 + q²/2`,Velocity Verlet。回传 `(t, H)`。"""
+    """1D 諧振子 `H = p²/2 + q²/2`,Velocity Verlet。回傳 `(t, H)`。"""
     n = int(round(t_end / dt))
     q, p = float(q0), float(p0)
     ts = np.empty(n + 1)
@@ -35,21 +35,21 @@ def harmonic_verlet(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
 
 
 def harmonic_euler(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
-    """同一系统,显式 Euler(非辛)。已知能量按 `(1+dt²)^{n/2}` 发散。"""
+    """同一系統,顯式 Euler(非辛)。已知能量按 `(1+dt²)^{n/2}` 發散。"""
     n = int(round(t_end / dt))
     q, p = float(q0), float(p0)
     ts = np.empty(n + 1)
     Hs = np.empty(n + 1)
     ts[0], Hs[0] = 0.0, 0.5 * (p * p + q * q)
     for k in range(n):
-        q, p = q + p * dt, p - q * dt      # 同时更新,真·显式 Euler
+        q, p = q + p * dt, p - q * dt      # 同時更新,真·顯式 Euler
         ts[k + 1] = (k + 1) * dt
         Hs[k + 1] = 0.5 * (p * p + q * q)
     return ts, Hs
 
 
 def ar1_series(n: int, rho: float, seed: int, slope: float = 0.0):
-    """AR(1) 噪声 + 可选线性趋势。用来验 HAC 标准误没把自相关当独立样本。"""
+    """AR(1) 噪聲 + 可選線性趨勢。用來驗 HAC 標準誤沒把自相關當獨立樣本。"""
     rng = np.random.default_rng(seed)
     e = rng.standard_normal(n)
     x = np.empty(n)
@@ -61,15 +61,15 @@ def ar1_series(n: int, rho: float, seed: int, slope: float = 0.0):
 
 
 def verlet_fine_only(v_fine, q0, p0, masses, dt: float, t_end: float):
-    """只含 `V_fine` 的 Velocity Verlet 参照积分器(JAX 自动微分求力)。
+    """只含 `V_fine` 的 Velocity Verlet 參照積分器(JAX 自動微分求力)。
 
-    用途**只有一个**:在 mgle 尚无实作、T1/T2 必然全红的阶段,先确认测试选定的
-    `(dt, t_end)` 窗口对这个玩具体系确实落在「有界振荡、2 阶」的区间。否则 T1 一旦
-    变红,分不清是实作错了还是步长选太大 —— 而后者是测试自己的 bug。
+    用途**只有一個**:在 mgle 尚無實作、T1/T2 必然全紅的階段,先確認測試選定的
+    `(dt, t_end)` 窗口對這個玩具體系確實落在「有界振盪、2 階」的區間。否則 T1 一旦
+    變紅,分不清是實作錯了還是步長選太大 —— 而後者是測試自己的 bug。
 
-    刻意**不含**粗粒项:含了就等于在测试里写一份 `coarse_potential` 的实作,
-    T1 会退化成「实作 vs 参照」的自洽比对。粗粒层的刚度另以幅值压制(见 systems.py
-    的 `make_v_eff(amplitude=0.1)`),窗口留了余量。
+    刻意**不含**粗粒項:含了就等於在測試裡寫一份 `coarse_potential` 的實作,
+    T1 會退化成「實作 vs 參照」的自洽比對。粗粒層的剛度另以幅值壓制(見 systems.py
+    的 `make_v_eff(amplitude=0.1)`),窗口留了餘量。
     """
     import jax
     import jax.numpy as jnp
@@ -96,11 +96,11 @@ def verlet_fine_only(v_fine, q0, p0, masses, dt: float, t_end: float):
 
 def verlet_custom_force(force_fn, energy_fn, q0, p0, masses, dt: float, n_steps: int,
                         stride: int = 1):
-    """给定力与能量函数的 Velocity Verlet(`g = 0` 时 BAOAB 就退化成它)。
+    """給定力與能量函數的 Velocity Verlet(`g = 0` 時 BAOAB 就退化成它)。
 
-    专供**阴性对照**使用:把一条已知违规的力(例如 `w` 被 stop_gradient 掉)喂进来,
-    沿轨迹量**正确的** `H`,确认它真的会漂。少了这一步,T2 的「能量守恒」通过与否
-    无从判断是实作对,还是这个体系根本对 INV-2 的违规不敏感。
+    專供**陰性對照**使用:把一條已知違規的力(例如 `w` 被 stop_gradient 掉)喂進來,
+    沿軌跡量**正確的** `H`,確認它真的會漂。少了這一步,T2 的「能量守恆」通過與否
+    無從判斷是實作對,還是這個體系根本對 INV-2 的違規不敏感。
     """
     import jax
     import jax.numpy as jnp

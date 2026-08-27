@@ -1,14 +1,14 @@
-"""T2 —— `g ≡ 0`,`w = w(q)`:能量守恒,验证 `∂w/∂q` 与隐式微分的力一致性(§10)。
+"""T2 —— `g ≡ 0`,`w = w(q)`:能量守恆,驗證 `∂w/∂q` 與隱式微分的力一致性(§10)。
 
-**这是 `∂w/∂q` 唯一一次能被精确验证的机会。** 一旦 `Γ ≠ 0`,能量不再守恒,
-一个 detach 掉的 `w` 造成的单调能量漂移就与真实耗散混在一起,从观测上不可分辨
-(INV-2 的后果栏写的正是这个)。所以 T2 必须在开启记忆之前通过。
+**這是 `∂w/∂q` 唯一一次能被精確驗證的機會。** 一旦 `Γ ≠ 0`,能量不再守恆,
+一個 detach 掉的 `w` 造成的單調能量漂移就與真實耗散混在一起,從觀測上不可分辨
+(INV-2 的後果欄寫的正是這個)。所以 T2 必須在開啟記憶之前通過。
 
-本档案里的测试分三组,缺任何一组这层都不算数:
+本檔案裡的測試分三組,缺任何一組這層都不算數:
 
-1. **一致性** —— 力是不是 `total_energy` 那个 `H` 的梯度(有限差分直接验)。
-2. **分辨力** —— `w` 对 `q` 的依赖够不够强,弱到一定程度时 (1) 会自动通过而测不出东西。
-3. **阴性对照** —— 刻意 detach 一次,确认这套量测真的会尖叫。
+1. **一致性** —— 力是不是 `total_energy` 那個 `H` 的梯度(有限差分直接驗)。
+2. **分辨力** —— `w` 對 `q` 的依賴夠不夠強,弱到一定程度時 (1) 會自動通過而測不出東西。
+3. **陰性對照** —— 刻意 detach 一次,確認這套量測真的會尖叫。
 """
 
 from __future__ import annotations
@@ -47,10 +47,10 @@ def long_run(toy, model, state0, key):
     return systems.run_trajectory(model, state0, DT_LONG, n, key, stride=10)
 
 
-# ---------------------------------------------------------------- 传输计划
+# ---------------------------------------------------------------- 傳輸計劃
 
 def test_plan_marginals(toy, model):
-    """行和为 1(§2.2);列和为 `N/M_max`,即 `w = N·π` 下的第二个边际。"""
+    """行和為 1(§2.2);列和為 `N/M_max`,即 `w = N·π` 下的第二個邊際。"""
     N = toy.q0.shape[0]
     w = api.assignment_weights(model.assignment, toy.q0)
     assert w.shape == (N, toy.cg.M_max)
@@ -59,27 +59,27 @@ def test_plan_marginals(toy, model):
 
 
 def test_plan_is_structurally_dense(toy, model):
-    """`ε > 0` ⟹ 计划**结构性稠密**,任何 `w_iI` 只指数衰减、不精确为零(§2.1)。
+    """`ε > 0` ⟹ 計劃**結構性稠密**,任何 `w_iI` 只指數衰減、不精確為零(§2.1)。
 
-    这不是数值细节:`m_I` 的连续性、`h(m_I)` 的平滑门控、以及 §2.1 判定
-    「非活跃只是计算优化」的整条论证,全部建立在没有精确零上。出现精确零通常意味着
-    `ε` 被退火掉了(§4.1 明禁)或支撑集截断把值也一起丢了(§4.4 明禁)。
+    這不是數值細節:`m_I` 的連續性、`h(m_I)` 的平滑門控、以及 §2.1 判定
+    「非活躍只是計算優化」的整條論證,全部建立在沒有精確零上。出現精確零通常意味著
+    `ε` 被退火掉了(§4.1 明禁)或支撐集截斷把值也一起丟了(§4.4 明禁)。
     """
     w = np.asarray(api.assignment_weights(model.assignment, toy.q0))
-    assert np.all(w > 0.0), f"出现精确零:{int((w == 0).sum())} 个"
+    assert np.all(w > 0.0), f"出現精確零:{int((w == 0).sum())} 個"
 
 
 def test_w_dependence_on_q_is_strong_enough_to_matter(toy, model):
-    """**分辨力前提**:`w` 对 `q` 的依赖必须实质非零。
+    """**分辨力前提**:`w` 對 `q` 的依賴必須實質非零。
 
-    若 `ε` 大到让 `w` 近乎均匀,`(∂w/∂q)ᵀ ∂V/∂w` 便近乎为零,于是「detach 掉也照样
-    守恒」—— 本层所有测试会一致通过而什么都没测到。这个体系是测试自己挑的,
-    所以这条前提必须由测试自己钉住,不能寄望实作。
+    若 `ε` 大到讓 `w` 近乎均勻,`(∂w/∂q)ᵀ ∂V/∂w` 便近乎為零,於是「detach 掉也照樣
+    守恆」—— 本層所有測試會一致通過而什麼都沒測到。這個體系是測試自己挑的,
+    所以這條前提必須由測試自己釘住,不能寄望實作。
 
-    此阈值实际上是 §4.1「`ε` 固定不退火」的下游后果:§4.1 只规定了 `ε` 的**下界**侧
-    (`ε → 0` 时可微性消失),而这里从测试那头反推出**上界**侧 —— `ε` 大到 `∂w/∂q`
-    消失时,软分配实质退化成均匀分配。1e-3 是照本玩具体系订的经验代理,不是可移植的
-    物理量;§4.5 已把它列为待实测回填项,与 `δ_w`、漂移阈值并列。
+    此閾值實際上是 §4.1「`ε` 固定不退火」的下游後果:§4.1 只規定了 `ε` 的**下界**側
+    (`ε → 0` 時可微性消失),而這裡從測試那頭反推出**上界**側 —— `ε` 大到 `∂w/∂q`
+    消失時,軟分配實質退化成均勻分配。1e-3 是照本玩具體系訂的經驗代理,不是可移植的
+    物理量;§4.5 已把它列為待實測回填項,與 `δ_w`、漂移閾值並列。
     """
     q = toy.q0
     d = jax.random.normal(jax.random.key(3), q.shape)
@@ -87,18 +87,18 @@ def test_w_dependence_on_q_is_strong_enough_to_matter(toy, model):
     w, tangent = jax.jvp(lambda x: api.assignment_weights(model.assignment, x), (q,), (d,))
     rel = float(jnp.linalg.norm(tangent)) / float(jnp.linalg.norm(w))
     assert rel > 1e-3, (
-        f"∂w/∂q 的相对量级只有 {rel:.3g} —— T2 会退化成恒真测试。"
-        "调小 SinkhornAssignment 的 epsilon 或加大 cost 的空间对比度,别放行"
+        f"∂w/∂q 的相對量級只有 {rel:.3g} —— T2 會退化成恆真測試。"
+        "調小 SinkhornAssignment 的 epsilon 或加大 cost 的空間對比度,別放行"
     )
 
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_plan_jacobian_matches_finite_difference(toy, model, seed):
-    """隐式微分求得的 `∂w/∂q` 必须等于不动点的真实导数(§4.3)。
+    """隱式微分求得的 `∂w/∂q` 必須等於不動點的真實導數(§4.3)。
 
-    与力的测试分开做:这里只验分配层本身。力那条链更长,红了以后要有办法定位是
-    `∂w/∂q` 错、还是 `∂V/∂w` 错。有限差分的对象是**收敛后的** `w`,故它验的正是
-    「隐式函数定理用对了没有」,不需要另写一份 unroll 的 Sinkhorn 来对照。
+    與力的測試分開做:這裡只驗分配層本身。力那條鏈更長,紅了以後要有辦法定位是
+    `∂w/∂q` 錯、還是 `∂V/∂w` 錯。有限差分的對象是**收斂後的** `w`,故它驗的正是
+    「隱式函數定理用對了沒有」,不需要另寫一份 unroll 的 Sinkhorn 來對照。
     """
     q = toy.q0
     d = jax.random.normal(jax.random.key(seed), q.shape)
@@ -119,10 +119,10 @@ def test_plan_jacobian_matches_finite_difference(toy, model, seed):
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_forces_are_the_gradient_of_total_energy(toy, model, state0, seed):
-    """`F = -∂H/∂q`,**含 `(∂w/∂q)ᵀ ∂V/∂w` 整条链**(INV-2)。
+    """`F = -∂H/∂q`,**含 `(∂w/∂q)ᵀ ∂V/∂w` 整條鏈**(INV-2)。
 
-    链上任一环被 detach,力即不再保守。这条有限差分是最直接的侦测:它比较的是
-    同一个 `total_energy` 的方向导数与实作给出的力,detach 掉的那一项会整块缺席。
+    鏈上任一環被 detach,力即不再保守。這條有限差分是最直接的偵測:它比較的是
+    同一個 `total_energy` 的方向導數與實作給出的力,detach 掉的那一項會整塊缺席。
     """
     d = jax.random.normal(jax.random.key(seed), toy.q0.shape)
     d = d / jnp.linalg.norm(d)
@@ -138,11 +138,11 @@ def test_forces_are_the_gradient_of_total_energy(toy, model, state0, seed):
 
 
 def test_coarse_potential_is_translation_invariant(toy, model):
-    """动态模式下同样只许 `O(ε_reg/m_c)` 的破缺。
+    """動態模式下同樣只許 `O(ε_reg/m_c)` 的破缺。
 
-    比 T1 多一层要求:cost 也必须只依赖相对位置(§2.2 对 `w` 的明文约束)。
-    若 cost 用了固定锚点,`w` 会随整体平移而变,破缺是 `O(1)` 而非 `O(ε_reg/m_c)`,
-    §9.1 的动量诊断随之失去意义 —— 而这一样不会报错。
+    比 T1 多一層要求:cost 也必須只依賴相對位置(§2.2 對 `w` 的明文約束)。
+    若 cost 用了固定錨點,`w` 會隨整體平移而變,破缺是 `O(1)` 而非 `O(ε_reg/m_c)`,
+    §9.1 的動量診斷隨之失去意義 —— 而這一樣不會報錯。
     """
     c = jnp.array([0.37, -0.21, 0.64])
     v0 = api.coarse_potential(toy.q0, model)
@@ -156,7 +156,7 @@ def test_coarse_potential_is_translation_invariant(toy, model):
 
 @pytest.mark.slow
 def test_energy_error_is_second_order_in_dt(toy, model, state0, key):
-    """能量误差振幅 `O(Δt²)`。阳性证据,与下面的斜率检定互补。"""
+    """能量誤差振幅 `O(Δt²)`。陽性證據,與下面的斜率檢定互補。"""
     errs = []
     for dt in DT_SCAN:
         traj = systems.run_trajectory(model, state0, dt, int(round(T_SCAN / dt)), key)
@@ -167,38 +167,38 @@ def test_energy_error_is_second_order_in_dt(toy, model, state0, key):
 
 @pytest.mark.slow
 def test_no_secular_energy_drift(toy, long_run):
-    """久期漂移 —— INV-2 违规的招牌症状就是能量**单调**漂移。"""
+    """久期漂移 —— INV-2 違規的招牌症狀就是能量**單調**漂移。"""
     fit = stats.hac_slope(long_run.t, long_run.energy)
     frac = stats.drift_fraction(fit, long_run.t, toy.energy_scale)
-    assert frac < DRIFT_TOL, f"累积漂移 {frac:.3g} 超过 {DRIFT_TOL}: {fit}"
-    assert not fit.significant, f"{fit};累积漂移 {frac:.3g}"
+    assert frac < DRIFT_TOL, f"累積漂移 {frac:.3g} 超過 {DRIFT_TOL}: {fit}"
+    assert not fit.significant, f"{fit};累積漂移 {frac:.3g}"
 
 
 @pytest.mark.slow
 def test_total_momentum_has_no_significant_slope(toy, long_run):
-    """§9.1:检斜率,不是瞬时偏离量。"""
+    """§9.1:檢斜率,不是瞬時偏離量。"""
     for axis in range(long_run.momentum.shape[1]):
         fit = stats.hac_slope(long_run.t, long_run.momentum[:, axis])
-        assert not fit.significant, f"轴 {axis} 动量斜率显著:{fit}"
+        assert not fit.significant, f"軸 {axis} 動量斜率顯著:{fit}"
 
 
-# ---------------------------------------------------------------- 阴性对照
+# ---------------------------------------------------------------- 陰性對照
 
 @pytest.mark.slow
 def test_detached_w_produces_detectable_drift(toy, model, state0):
-    """**阴性对照:刻意违反 INV-2,确认这套量测真的会尖叫。**
+    """**陰性對照:刻意違反 INV-2,確認這套量測真的會尖叫。**
 
-    做法是把 `w` 在计算图上 stop_gradient 掉,其余一切照旧 —— 这正是 INV-2 描述的
-    那种违规:前向的 `H` 一字未改,只有力少了 `(∂w/∂q)ᵀ ∂V/∂w` 一项。注意
-    `Q_I = μ_I/(m_I+ε_reg)` 经由 `μ_I = Σ_i w_iI q_i` 仍带着对 `q` 的直接依赖,
-    所以这条坏掉的力看起来完全正常,量级也对,只是不再是任何 `H` 的梯度。
+    做法是把 `w` 在計算圖上 stop_gradient 掉,其餘一切照舊 —— 這正是 INV-2 描述的
+    那種違規:前向的 `H` 一字未改,只有力少了 `(∂w/∂q)ᵀ ∂V/∂w` 一項。注意
+    `Q_I = μ_I/(m_I+ε_reg)` 經由 `μ_I = Σ_i w_iI q_i` 仍帶著對 `q` 的直接依賴,
+    所以這條壞掉的力看起來完全正常,量級也對,只是不再是任何 `H` 的梯度。
 
-    然后沿这条坏轨迹量**正确的** `H`,要求它漂,且远比正确力那条漂得多。
+    然後沿這條壞軌跡量**正確的** `H`,要求它漂,且遠比正確力那條漂得多。
 
-    这一条若失败,读法有两种,都必须处理,不可放行:
-    - 正确力那条也在漂 ⟹ 实作本来就漏了 `∂w/∂q`,两条力其实是同一条;
-    - 两条都不漂 ⟹ 这个玩具体系对 INV-2 的违规不敏感,T2 的绿是安慰性的,
-      要回去加大 `w` 对 `q` 的依赖(见 `test_w_dependence_on_q_is_strong_enough_to_matter`)。
+    這一條若失敗,讀法有兩種,都必須處理,不可放行:
+    - 正確力那條也在漂 ⟹ 實作本來就漏了 `∂w/∂q`,兩條力其實是同一條;
+    - 兩條都不漂 ⟹ 這個玩具體系對 INV-2 的違規不敏感,T2 的綠是安慰性的,
+      要回去加大 `w` 對 `q` 的依賴(見 `test_w_dependence_on_q_is_strong_enough_to_matter`)。
     """
     cg, s0 = model.cg, state0.s
     inv_m = 1.0 / toy.masses[:, None]
@@ -227,11 +227,11 @@ def test_detached_w_produces_detectable_drift(toy, model, state0):
     frac_good = stats.drift_fraction(fit_good, t_good, toy.energy_scale)
 
     assert frac_good < DRIFT_TOL, (
-        f"正确力也在漂({frac_good:.3g},{fit_good})—— 实作本身就漏了 ∂w/∂q,"
-        "这条对照失去比较基准"
+        f"正確力也在漂({frac_good:.3g},{fit_good})—— 實作本身就漏了 ∂w/∂q,"
+        "這條對照失去比較基準"
     )
-    assert fit_bad.significant, f"detach 掉 w 之后仍测不出漂移:{fit_bad}"
+    assert fit_bad.significant, f"detach 掉 w 之後仍測不出漂移:{fit_bad}"
     assert frac_bad > 100.0 * max(frac_good, 1e-12), (
-        f"detach 的漂移 {frac_bad:.3g} 没有明显高于正确力的 {frac_good:.3g} —— "
-        "本体系对 INV-2 的违规不够敏感,T2 的绿不可信"
+        f"detach 的漂移 {frac_bad:.3g} 沒有明顯高於正確力的 {frac_good:.3g} —— "
+        "本體系對 INV-2 的違規不夠敏感,T2 的綠不可信"
     )

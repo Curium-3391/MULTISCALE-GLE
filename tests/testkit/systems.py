@@ -1,16 +1,16 @@
-"""T1/T2 用的玩具体系 —— 由测试定义,不由实作定义。
+"""T1/T2 用的玩具體系 —— 由測試定義,不由實作定義。
 
-设计上每一条都是为了让守恒量真的守恒,任何一条被换掉,T1/T2 测到的就不再是
-它们该测的东西:
+設計上每一條都是為了讓守恆量真的守恆,任何一條被換掉,T1/T2 測到的就不再是
+它們該測的東西:
 
-* **`V_fine` 只含相对位置**(弹簧网络 + 全对高斯排斥),无外场。有外场则总动量
-  本来就不守恒,§9.1 的动量诊断当场失效。
-* **`V_fine` 处处 C^∞,无截断**。任何 cutoff 都会在能量里留下与积分器无关的跳变,
-  把 T1 的失败原因搅浑(§4.4 讲的是 `w` 的截断,不是势能的)。
-* **`V_eff` 只依赖粗粒单元之间的相对位置**(§2.2「`V_eff` 的硬性要求」)。
-* **cost 只依赖相对位置**(§2.2 对 `w` 的明文约束),故动态模式下 `w` 平移不变。
-* `V_eff` 的幅值刻意压到 `V_fine` 的十分之一量级:步长窗口是照细粒层的刚度选的
-  (见 calibration 层),粗粒层不该反过来主导稳定性。
+* **`V_fine` 只含相對位置**(彈簧網絡 + 全對高斯排斥),無外場。有外場則總動量
+  本來就不守恆,§9.1 的動量診斷當場失效。
+* **`V_fine` 處處 C^∞,無截斷**。任何 cutoff 都會在能量裡留下與積分器無關的跳變,
+  把 T1 的失敗原因攪渾(§4.4 講的是 `w` 的截斷,不是勢能的)。
+* **`V_eff` 只依賴粗粒單元之間的相對位置**(§2.2「`V_eff` 的硬性要求」)。
+* **cost 只依賴相對位置**(§2.2 對 `w` 的明文約束),故動態模式下 `w` 平移不變。
+* `V_eff` 的幅值刻意壓到 `V_fine` 的十分之一量級:步長窗口是照細粒層的剛度選的
+  (見 calibration 層),粗粒層不該反過來主導穩定性。
 """
 
 from __future__ import annotations
@@ -34,41 +34,41 @@ __all__ = [
 ]
 
 
-# ---------------------------------------------------------------- 势能
+# ---------------------------------------------------------------- 勢能
 
 def make_v_fine(edges, *, k_bond: float, r0: float, eps_rep: float, sigma: float):
-    """弹簧网络 + 全对高斯排斥。平移不变、旋转不变、C^∞、无截断。"""
+    """彈簧網絡 + 全對高斯排斥。平移不變、旋轉不變、C^∞、無截斷。"""
     i_idx = jnp.asarray(edges[:, 0])
     j_idx = jnp.asarray(edges[:, 1])
     inv_2s2 = 1.0 / (2.0 * sigma * sigma)
 
     def v_fine(q):
         d = q[i_idx] - q[j_idx]
-        r = jnp.sqrt(jnp.sum(d * d, axis=-1) + 1e-30)   # 键长恒在 r0 附近,不碰 0
+        r = jnp.sqrt(jnp.sum(d * d, axis=-1) + 1e-30)   # 鍵長恆在 r0 附近,不碰 0
         bond = 0.5 * k_bond * jnp.sum((r - r0) ** 2)
 
         diff = q[:, None, :] - q[None, :, :]
         r2 = jnp.sum(diff * diff, axis=-1)
         rep = eps_rep * jnp.exp(-r2 * inv_2s2)
         n = q.shape[0]
-        rep = jnp.sum(jnp.triu(rep, k=1))               # i<j,不含自项
+        rep = jnp.sum(jnp.triu(rep, k=1))               # i<j,不含自項
         return bond + rep
 
     return v_fine
 
 
 def make_v_eff(seed: int, *, n_basis: int = 3, amplitude: float = 1.0):
-    """逐单元能量 `V_I`,只依赖 `Q_I - Q_J`。
+    """逐單元能量 `V_I`,只依賴 `Q_I - Q_J`。
 
-    形式是一组固定随机权重的高斯基:`V_I = Σ_{J≠I} Σ_a c_a exp(-|Q_I-Q_J|²/2ρ_a²)`,
-    代表一个「已经学好的」粗粒对势 —— 光滑、有界、含吸引与排斥两种符号。
+    形式是一組固定隨機權重的高斯基:`V_I = Σ_{J≠I} Σ_a c_a exp(-|Q_I-Q_J|²/2ρ_a²)`,
+    代表一個「已經學好的」粗粒對勢 —— 光滑、有界、含吸引與排斥兩種符號。
 
-    **为什么必须写成相对位置的函数**:§2.2「`V_eff` 的硬性要求」。该式
-    `Σ_I h(m_I) V_eff(Q_I + c) = Σ_I h(m_I) V_eff(Q_I)` 是 `O(ε_reg/m_c)` 那条结论、
-    §9.1 动量诊断、§11-5 量级断言共同的隐含前提,并非自动成立;
-    `V_eff` 若是绝对坐标的逐点函数,破缺是 `O(1)` 且不会报错。
-    `test_t1_frozen_w.py::test_coarse_potential_is_translation_invariant` 是把这条
-    要求钉成断言的地方。
+    **為什麼必須寫成相對位置的函數**:§2.2「`V_eff` 的硬性要求」。該式
+    `Σ_I h(m_I) V_eff(Q_I + c) = Σ_I h(m_I) V_eff(Q_I)` 是 `O(ε_reg/m_c)` 那條結論、
+    §9.1 動量診斷、§11-5 量級斷言共同的隱含前提,並非自動成立;
+    `V_eff` 若是絕對座標的逐點函數,破缺是 `O(1)` 且不會報錯。
+    `test_t1_frozen_w.py::test_coarse_potential_is_translation_invariant` 是把這條
+    要求釘成斷言的地方。
     """
     rng = np.random.default_rng(seed)
     c = jnp.asarray(amplitude * rng.normal(size=n_basis) * jnp.array([1.0, -0.6, 0.3])[:n_basis])
@@ -80,7 +80,7 @@ def make_v_eff(seed: int, *, n_basis: int = 3, amplitude: float = 1.0):
         basis = jnp.exp(-r2[None, :, :] / (2.0 * rho[:, None, None] ** 2))
         pair = jnp.sum(c[:, None, None] * basis, axis=0)       # (M, M)
         pair = pair - jnp.diag(jnp.diag(pair))                 # 去掉自作用
-        return jnp.sum(pair, axis=1)                           # (M,) 逐单元能量
+        return jnp.sum(pair, axis=1)                           # (M,) 逐單元能量
 
     return v_eff
 
@@ -88,8 +88,8 @@ def make_v_eff(seed: int, *, n_basis: int = 3, amplitude: float = 1.0):
 def make_relative_cost(offsets):
     """cost_{iI} = |(q_i - q̄) - d_I|²。
 
-    减去质心使 cost **只依赖相对位置**(§2.2 对 `w` 的明文约束)。若改用固定锚点,
-    `w` 随整体平移而变,动量破缺立刻是 `O(1)`,§9.1 的诊断量失去意义。
+    減去質心使 cost **只依賴相對位置**(§2.2 對 `w` 的明文約束)。若改用固定錨點,
+    `w` 隨整體平移而變,動量破缺立刻是 `O(1)`,§9.1 的診斷量失去意義。
     """
     d = jnp.asarray(offsets)
 
@@ -101,7 +101,7 @@ def make_relative_cost(offsets):
     return cost_fn
 
 
-# ---------------------------------------------------------------- 体系
+# ---------------------------------------------------------------- 體系
 
 @dataclass(frozen=True)
 class ToySystem:
@@ -117,7 +117,7 @@ class ToySystem:
     energy_scale: float
 
     def __repr__(self) -> str:
-        # 失败讯息里印的是可读的规格,不是几百个浮点数
+        # 失敗訊息裡印的是可讀的規格,不是幾百個浮點數
         N, dim = self.q0.shape
         return (f"ToySystem(N={N}, dim={dim}, M_max={self.cg.M_max}, "
                 f"d_s={self.gle.L.shape[0]}, kT={self.cg.kT}, "
@@ -127,26 +127,26 @@ class ToySystem:
 
 def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
                      d_s: int = 3, kT: float = 1.0) -> ToySystem:
-    """`N = prod(shape)` 个粒子的 3D 小簇。参数全部由 `seed` 决定,逐位可重现。"""
+    """`N = prod(shape)` 個粒子的 3D 小簇。參數全部由 `seed` 決定,逐位可重現。"""
     rng = np.random.default_rng(seed)
     dim = 3
     grid = np.stack(np.meshgrid(*[np.arange(s, dtype=np.float64) for s in shape],
                                 indexing="ij"), axis=-1).reshape(-1, dim)
     N = grid.shape[0]
 
-    # 最近邻成键(晶格距离恰为 1),边表固定不随构型变化
+    # 最近鄰成鍵(晶格距離恰為 1),邊表固定不隨構型變化
     d2 = ((grid[:, None, :] - grid[None, :, :]) ** 2).sum(-1)
     edges = np.array([(i, j) for i in range(N) for j in range(i + 1, N)
                       if abs(d2[i, j] - 1.0) < 1e-9], dtype=np.int64)
 
     q0 = jnp.asarray(grid + 0.05 * rng.normal(size=grid.shape))
     masses = jnp.asarray(0.8 + 0.45 * rng.random(N))
-    # 初速度取 Maxwell 分布再扣掉整体动量,使总动量初值恰为 0 —— 斜率检定才有意义
+    # 初速度取 Maxwell 分佈再扣掉整體動量,使總動量初值恰為 0 —— 斜率檢定才有意義
     p_raw = np.sqrt(kT * np.asarray(masses))[:, None] * rng.normal(size=(N, dim))
     p0 = jnp.asarray(p_raw - p_raw.mean(axis=0, keepdims=True))
 
     v_fine = make_v_fine(edges, k_bond=8.0, r0=1.0, eps_rep=2.0, sigma=0.7)
-    v_eff = make_v_eff(seed + 1, amplitude=0.1)      # 刻意压到细粒层的 1/10
+    v_eff = make_v_eff(seed + 1, amplitude=0.1)      # 刻意壓到細粒層的 1/10
     offsets = jnp.asarray(rng.normal(size=(M_max, dim)) * 0.9)
     cost_fn = make_relative_cost(offsets)
 
@@ -156,13 +156,13 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     m_bar = N / M_max
     cg = api.CGParams(
         M_max=M_max,
-        m_c=m_bar / 5.0,                 # §2.2 默认值建议
+        m_c=m_bar / 5.0,                 # §2.2 默認值建議
         eps_reg=1e-3 * m_bar,
         delta_c=1e-6,
         kT=kT,
     )
 
-    # INV-3 的结构性参数化:L 下三角且对角有下限,K 反对称,C 单一
+    # INV-3 的結構性參數化:L 下三角且對角有下限,K 反對稱,C 單一
     L_raw = rng.normal(size=(d_s, d_s)) * 0.4
     L = np.tril(L_raw)
     lambda_floor = 0.2
@@ -181,7 +181,7 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
 
 
 def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:
-    """T1:固定模式。`∂w/∂q ≡ 0` 是**真的**,不是 detach 出来的(§4.2)。"""
+    """T1:固定模式。`∂w/∂q ≡ 0` 是**真的**,不是 detach 出來的(§4.2)。"""
     return api.Model(masses=sys.masses, v_fine=sys.v_fine, v_eff=sys.v_eff,
                      assignment=api.FrozenAssignment(w=sys.frozen_w),
                      cg=sys.cg, gle=sys.gle, g=g)
@@ -189,7 +189,7 @@ def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:
 
 def make_dynamic_model(sys: ToySystem, *, g: float = 0.0, epsilon: float = 0.5,
                        max_iter: int = 1000, tol: float = 1e-12) -> api.Model:
-    """T2:动态模式。`epsilon` 固定不退火(§4.1)。"""
+    """T2:動態模式。`epsilon` 固定不退火(§4.1)。"""
     return api.Model(masses=sys.masses, v_fine=sys.v_fine, v_eff=sys.v_eff,
                      assignment=api.SinkhornAssignment(cost_fn=sys.cost_fn,
                                                        epsilon=epsilon,
@@ -198,12 +198,12 @@ def make_dynamic_model(sys: ToySystem, *, g: float = 0.0, epsilon: float = 0.5,
 
 
 def initial_state(sys: ToySystem, key) -> api.State:
-    """T0 前置条件:`s` 从定态协方差**精确采样**,不从零起跑(§10 T0)。"""
+    """T0 前置條件:`s` 從定態協方差**精確採樣**,不從零起跑(§10 T0)。"""
     s = api.sample_s(key, sys.gle, sys.cg, (sys.cg.M_max, sys.gle.L.shape[0]))
     return api.State(q=sys.q0, p=sys.p0, s=s)
 
 
-# ---------------------------------------------------------------- 轨迹
+# ---------------------------------------------------------------- 軌跡
 
 @dataclass(frozen=True)
 class Trajectory:
@@ -215,10 +215,10 @@ class Trajectory:
 
 def run_trajectory(model: api.Model, state: api.State, dt: float, n_steps: int,
                    key, stride: int = 1) -> Trajectory:
-    """跑 `n_steps` 步,每 `stride` 步记一次 `H` 与总动量。
+    """跑 `n_steps` 步,每 `stride` 步記一次 `H` 與總動量。
 
-    用 `lax.scan` 而非 Python 回圈:§2.1 的形状恒定本来就是为了「JIT 只编译一次」,
-    实作若无法在 scan 下走完一步,那本身就是一个该被测出来的违规。
+    用 `lax.scan` 而非 Python 迴圈:§2.1 的形狀恆定本來就是為了「JIT 只編譯一次」,
+    實作若無法在 scan 下走完一步,那本身就是一個該被測出來的違規。
     """
     def one_step(carry, _):
         st, k = carry

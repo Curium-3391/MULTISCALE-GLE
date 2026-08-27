@@ -1,12 +1,12 @@
-"""全域测试设定 —— 内含 INV-6 的机械化。
+"""全域測試設定 —— 內含 INV-6 的機械化。
 
-INV-6 说「先在强制 `g≡0` 下验证能量守恒,再开启记忆」。写成人类流程它会被绕过:
-CI 一次跑全部,T3 的温度偏差和 T1 的力 bug 同时飘红,读的人自然从最贵的那条开始查。
-所以这里把顺序钉进 runner:**前一层有任何失败,后面各层直接 skip**,理由行里印出
-是哪一层挡住的。
+INV-6 說「先在強制 `g≡0` 下驗證能量守恆,再開啟記憶」。寫成人類流程它會被繞過:
+CI 一次跑全部,T3 的溫度偏差和 T1 的力 bug 同時飄紅,讀的人自然從最貴的那條開始查。
+所以這裡把順序釘進 runner:**前一層有任何失敗,後面各層直接 skip**,理由行裡印出
+是哪一層擋住的。
 
-这不是保守做法,是 INV-6 的字面要求 —— 力的 bug 若在 `Γ ≠ 0` 的测试里显形,
-它看起来就是「物理耗散」,不可证伪。
+這不是保守做法,是 INV-6 的字面要求 —— 力的 bug 若在 `Γ ≠ 0` 的測試裡顯形,
+它看起來就是「物理耗散」,不可證偽。
 """
 
 from __future__ import annotations
@@ -14,11 +14,11 @@ from __future__ import annotations
 import jax
 import pytest
 
-# 必须在任何 jnp 阵列生成前设定。float32 下 `O(Δt²)` 的能量振幅会沉进舍入噪声,
-# 收敛阶拟合直接失效 —— 症状长得像实作 bug,实则是测试环境 bug。
+# 必須在任何 jnp 陣列生成前設定。float32 下 `O(Δt²)` 的能量振幅會沉進舍入噪聲,
+# 收斂階擬合直接失效 —— 症狀長得像實作 bug,實則是測試環境 bug。
 jax.config.update("jax_enable_x64", True)
 
-# 层序。calibration 排最前:量测工具坏掉时,下面每一层的绿都不可信。
+# 層序。calibration 排最前:量測工具壞掉時,下面每一層的綠都不可信。
 TIER_ORDER = ["calibration", "t0", "t1", "t2", "t3", "t4", "t5"]
 _TIER_INDEX = {name: i for i, name in enumerate(TIER_ORDER)}
 
@@ -33,7 +33,7 @@ def _tier_of(item) -> str | None:
 
 
 def pytest_collection_modifyitems(config, items):
-    """按层排序。未标层的测试排在最后,不参与门禁。"""
+    """按層排序。未標層的測試排在最後,不參與門禁。"""
     items.sort(key=lambda it: _TIER_INDEX.get(_tier_of(it) or "", len(TIER_ORDER)))
 
 
@@ -55,14 +55,14 @@ def pytest_runtest_setup(item):
     for name, first_failure in _failed_tiers.items():
         if _TIER_INDEX[name] < my_rank:
             pytest.skip(
-                f"INV-6 门禁:{name.upper()} 未通过({first_failure}),"
-                f"{tier.upper()} 的结果在此之前不具意义 —— 先修前一层。"
+                f"INV-6 門禁:{name.upper()} 未通過({first_failure}),"
+                f"{tier.upper()} 的結果在此之前不具意義 —— 先修前一層。"
             )
 
 
 def pytest_report_header(config):
-    return ("INV-6 门禁已启用:层序 " + " → ".join(t.upper() for t in TIER_ORDER)
-            + ";前层失败则后层 skip。x64 已开启。")
+    return ("INV-6 門禁已啟用:層序 " + " → ".join(t.upper() for t in TIER_ORDER)
+            + ";前層失敗則後層 skip。x64 已開啟。")
 
 
 # ---------------------------------------------------------------- fixtures
