@@ -1,0 +1,296 @@
+"""實作契約 —— 測試先行時唯一被測試引用的表面。
+
+本模塊**只聲明接口,不含實作**。所有函數體一律 `raise NotImplementedError`,
+每條都註明它必須滿足的 spec 章節與 INV 編號。
+
+之所以先凍結這層契約再寫實作:§10 的 T1/T2 是整套驗收裡**唯一還存在精確守恆量**
+的窗口(`Γ ≠ 0` 之後能量不再守恆,該手段即永久失效),而能否在那個窗口裡
+測到東西,取決於被測對象是否暴露出「同一個 `H`」與「由該 `H` 求得的力」這兩個
+可分別取用的量。若先寫實作再補測試,`H` 與力極易分別以兩條程式碼路徑算出,
+T2 便退化成自洽性檢查,測不出 INV-2 的 detach —— 這正是 INV-6 要防的
+「bug 被偽裝成物理」。故契約先定。
+
+數值精度:本套測試全程要求 float64。JAX 預設 float32 下,`O(Δt²)` 的能量振幅
+會被舍入噪聲淹沒,收斂階擬合直接失效。見 tests/conftest.py。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Protocol, Union
+
+import jax
+
+from mgle import gle as _gle
+
+Array = jax.Array
+
+__all__ = [
+    "CGParams",
+    "GLEParams",
+    "State",
+    "Assignment",
+    "FrozenAssignment",
+    "SinkhornAssignment",
+    "Model",
+    "assignment_weights",
+    "cell_mass",
+    "cell_coordinate",
+    "occupancy_gate",
+    "coarse_potential",
+    "kinetic_energy",
+    "total_energy",
+    "forces",
+    "total_momentum",
+    "baoab_step",
+    "gle_drift_matrix",
+    "gle_diffusion_matrix",
+    "stationary_covariance",
+    "sample_s",
+]
+
+
+# ---------------------------------------------------------------- 參數容器
+
+
+@dataclass(frozen=True)
+class CGParams:
+    """粗粒層參數(§2.1、§2.2)。
+
+    三尺度排序(§2.2 設計規則 4)必須成立::
+
+        eps_reg  ≪  (delta_c 對應的 m)  ≪  m_c
+
+    `M_max` 為固定上限,張量形狀恆定不隨 `M` 變化(§2.1)。
+    `M > M_max` 必須硬錯誤,不得靜默丟棄單元。
+    """
+
+    M_max: int
+    m_c: float
+    eps_reg: float
+    delta_c: float
+    kT: float
+
+
+@dataclass(frozen=True)
+class GLEParams:
+    """記憶核參數化(INV-3)。
+
+    正實性由**結構**保證,不靠數值檢查::
+
+        A = -L Lᵀ + K      L 下三角、對角經 softplus 且 ≥ lambda_floor;K 反對稱
+        Σ = √(2 kT) · L    推導量,禁止進入優化器的參數列表
+        Γ(t) = C e^{At} Cᵀ 兩側同一個 C,禁止獨立的 B
+
+    `L` 對角下限使 `τ_M` 獲得構造性上界 `1/lambda_floor`(§5.3、§14.1)。
+
+    這些約束在 `mgle.gle` 裡以**冪等投影**實現,不是斷言 —— 合法的參數原樣通過,
+    不合法的直接投影回約束集。§10 T3 另有一組一次性結構檢查,驗的是參數**怎麼來的**
+    (`Σ` 是否在優化器參數列表裡、`Γ` 兩側是否同一個 `C`),投影管不到那一層。
+    """
+
+    L: Array           # (d_s, d_s) 下三角
+    K: Array           # (d_s, d_s) 反對稱
+    C: Array           # (d_s, dim) 單一 C,Γ 兩側共用
+    lambda_floor: float
+
+
+@dataclass(frozen=True)
+class State:
+    """被積分的自由度(INV-1)。
+
+    `(Q, P)` 不在此處 —— 粗粒變量永遠是 `(q, p)` 的函數,不獨立積分。
+    """
+
+    q: Array           # (N, dim)
+    p: Array           # (N, dim)
+    s: Array           # (M_max, d_s) 輔助記憶變量
+
+
+# ---------------------------------------------------------------- 軟分配
+
+
+class Assignment(Protocol):
+    """§4.2 的兩種模式。`is_dynamic` 是 INV-2 要求的**顯式開關**,不得靠退火漸變。"""
+
+    is_dynamic: bool
+
+
+@dataclass(frozen=True)
+class FrozenAssignment:
+    """固定模式:`w` 凍結為常數張量,`∂w/∂q ≡ 0` 是**真的**,`H` 依然自洽。"""
+
+    w: Array           # (N, M_max),行和為 1
+    is_dynamic: bool = False
+
+
+@dataclass(frozen=True)
+class SinkhornAssignment:
+    """動態模式:`w = w(q)`,力必須包含 `(∂w/∂q)ᵀ ∂V/∂w`(INV-2)。
+
+    `epsilon` **固定,不退火**(§4.1)—— 它保證傳輸計劃對 cost(因而對 `q`)光滑,
+    是 `H` 可微、能量可守恆的前提,不是數值技巧。
+
+    `cost_fn: q -> (N, M_max)`。cost 的來源(歐氏、雙曲嵌入距離、……)由調用方給定;
+    §12.1 已判明:只要它在 `w` 的計算圖上游,就同受 INV-2 管轄,鏈上任一環 detach
+    即破壞保守性。
+
+    邊際:`a = 1/N · 1_N`,`b = 1/M_max · 1_{M_max}`;返回的 `w = N · π`,
+    故行和為 1(§2.2 的 `Σ_I w_iI = 1`)。
+
+    梯度:**隱式微分,不 unroll**(§4.3)。理由有二,缺一不可 —— 數值穩定性,
+    以及反傳顯存與迭代步數解耦。
+    """
+
+    cost_fn: Callable[[Array], Array]
+    epsilon: float
+    max_iter: int = 1000
+    tol: float = 1e-12
+    is_dynamic: bool = True
+
+
+@dataclass(frozen=True)
+class Model:
+    """一次積分所需的全部靜態資訊。
+
+    **`v_eff` 必須只依賴粗粒單元之間的相對位置**(§2.2「`V_eff` 的硬性要求」)。
+    這是 §9.1 動量診斷與 §11-5 量級斷言的隱含前提:`V_eff` 若是絕對座標的逐點函數
+    (神經網路參數化的預設情形),全局平移下能量改變是 `O(1)` 而非 `O(ε_reg/m_c)`,
+    兩處論證一併落空,且不會有任何錯誤訊息。逐單元輸出與平移不變性並不衝突
+    (如同 per-atom 神經網路勢)—— 要求的是輸入只含相對量。
+    """
+
+    masses: Array                        # (N,)
+    v_fine: Callable[[Array], Array]     # q -> 標量
+    v_eff: Callable[[Array], Array]      # (M_max, dim) -> (M_max,) 逐單元能量
+    assignment: Union[FrozenAssignment, SinkhornAssignment]
+    cg: CGParams
+    gle: GLEParams
+    g: Union[float, Array]               # 標量或 (M_max,),∈[0,1];T1/T2 強制 0
+
+
+# ---------------------------------------------------------------- 派生量
+
+
+def assignment_weights(assignment, q: Array) -> Array:
+    """`w`(N, M_max),行和為 1。§4.1–§4.3。
+
+    動態模式下須對 `q` 可微且梯度完整(INV-2);`epsilon > 0` 使計劃**結構性稠密**,
+    任何 `w_iI` 只指數衰減、不精確為零(§2.1)。
+    """
+    raise NotImplementedError("§4.1–§4.3 軟分配層")
+
+
+def cell_mass(w: Array) -> Array:
+    """`m_I = Σ_i w_iI`,形狀 (M_max,)。§2.2。"""
+    raise NotImplementedError("§2.2 單元質量")
+
+
+def cell_coordinate(w: Array, q: Array, cg: CGParams) -> Array:
+    """`Q_I = μ_I / (m_I + ε_reg)`,形狀 (M_max, dim)。§2.2。
+
+    **必須用歸一化形式**:未歸一化矩 `μ_I` 在全局平移下按質量加權地平移不同的量,
+    `V_eff(μ_I)` 一般不再平移不變。
+
+    **`ε_reg` 是必要條件而非修飾**:`m_I = 0` 時 `μ_I/m_I` 在 IEEE754 下得 `0/0 = NaN`,
+    而 `NaN × h(0) = NaN`,不是零 —— 門控消不掉浮點奇異點。
+    """
+    raise NotImplementedError("§2.2 粗粒座標")
+
+
+def occupancy_gate(m: Array, m_c: float) -> Array:
+    """`h(m) = tanh²(m / m_c)`。§2.2。
+
+    `k = 2` 是**必要**的,理由是 `√h` 的可微性而非不變性破缺:若 `h ~ m`,
+    `d√h/dm = h'/(2√h)` 在 `m → 0` 處發散,而 `ε > 0` 使任意小的 `m` 必然存在,
+    反傳時必然踩到。§11-5 另證階數對 `ε_reg` 破缺量級無影響 —— 兩條推理不衝突。
+    """
+    raise NotImplementedError("§2.2 佔據度門控")
+
+
+def coarse_potential(q: Array, model: Model) -> Array:
+    """`Σ_I h(m_I) · V_eff(Q_I)`,標量。§2.2、INV-8。
+
+    對**全部** `M_max` 個 slot 一律計算 —— 保守力層完全透明,「非活躍」只對 GLE
+    耦合層有意義。若連 `V_eff` 一併跳過,殘餘質量對應的粒子懸空、力不完整,
+    比溫度漂移更基礎的破壞(INV-8)。
+    """
+    raise NotImplementedError("§2.2 粗粒勢能貢獻")
+
+
+def kinetic_energy(state: State, model: Model) -> Array:
+    """`Σ_i |p_i|² / (2 m_i)`,標量。"""
+    raise NotImplementedError("動能")
+
+
+def total_energy(state: State, model: Model) -> Array:
+    """`H = T(p) + V_fine(q) + Σ_I h(m_I) V_eff(Q_I)`,標量。
+
+    `g = 0` 時這是**精確守恆量**;`g > 0` 後不再守恆 —— T1/T2 是唯一能用它的窗口。
+
+    `s` 不進入本式:`g = 0` 時 `s` 與 `(q,p)` 完全解耦。
+    """
+    raise NotImplementedError("§2.2 + §5 總能量")
+
+
+def forces(state: State, model: Model) -> Array:
+    """`-∂H/∂q`,形狀 (N, dim)。
+
+    **必須與 `total_energy` 是同一個 `H`。** 動態模式下須含 `(∂w/∂q)ᵀ ∂V/∂w`
+    整條鏈;鏈上任一環被 detach,力即不再保守,能量單調漂移(INV-2)。
+    """
+    raise NotImplementedError("§2.2 + INV-2 力")
+
+
+def total_momentum(state: State) -> Array:
+    """`Σ_i p_i`,形狀 (dim,)。**近似**守恆量 —— 破缺 `O(ε_reg/m_c)`(§2.2、§9.1)。"""
+    raise NotImplementedError("§9.1 總動量診斷")
+
+
+def baoab_step(state: State, model: Model, dt: float, key: Array) -> State:
+    """BAOAB 一步。§6.1。
+
+    B/A 步為標準 Velocity Verlet;O 步是 `ṡ = A s + √g C Q̇` 的**精確**指數傳播子,
+    含噪聲協方差 `Σ_Δ = P - e^{AΔt} P e^{AᵀΔt}`。
+
+    **不可直接取 S4 kernel 當 O 步** —— S4 的 ZOH 離散化只對應漂移部分 `e^{AΔt}`,
+    不含 `Σ_Δ`,而 FDT 正是掛在這一項上(§6.2)。
+
+    `g = 0` 時 `(q,p)` 子系統退化為精確的辛 Verlet,且與 `key` 完全無關。
+    """
+    raise NotImplementedError("§6.1 BAOAB")
+
+
+# ---------------------------------------------------------------- GLE 結構
+
+
+def gle_drift_matrix(gle: GLEParams) -> Array:
+    """`A = -L Lᵀ + K`,(d_s, d_s)。INV-3。"""
+    return _gle.drift_matrix(gle)
+
+
+def gle_diffusion_matrix(gle: GLEParams, kT: float) -> Array:
+    """`Σ = √(2 kT) · L`,(d_s, d_s)。**推導量,禁止獨立學習**(INV-3)。"""
+    return _gle.diffusion_matrix(gle, kT)
+
+
+def stationary_covariance(gle: GLEParams, kT: float) -> Array:
+    """`P`:`A P + P Aᵀ = -Σ Σᵀ` 的解,(d_s, d_s)。§5.3。
+
+    由 INV-3 的參數化,`A + Aᵀ = -2 L Lᵀ` 而 `Σ Σᵀ = 2 kT L Lᵀ`,故 `P = kT · I`
+    —— Lyapunov 可解不是外加的安全限制,是「存在合法 `Σ`」逼出的必要條件。
+
+    實作應**解方程**而非硬寫 `kT·I`:硬寫會讓 `Σ` 被誤獨立學習時(INV-3 的
+    唯一逃逸口)靜默通過,而解方程會在同一處露出不一致。
+    """
+    return _gle.stationary_covariance(gle, kT)
+
+
+def sample_s(key: Array, gle: GLEParams, cg: CGParams, shape) -> Array:
+    """從 `N(0, P)` **精確採樣**。T0(§10)。
+
+    不得從零或任意值起跑:自由 OU 需約 `1/λ_min(A)` 才弛豫到定態協方差,此期間
+    任何協方差自檢都會看到偏離 —— 而「實測協方差偏離」同時也是耦合項實作錯誤的
+    症狀,兩者無法區分,且恰好落在「無自暴露形式」那一類。
+    """
+    return _gle.sample_s(key, gle, cg, shape)

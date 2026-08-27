@@ -1,0 +1,83 @@
+"""T0 —— 所有測試共用的前置條件(§10)。
+
+`s` 必須從定態協方差**精確採樣**。若從零或任意值起跑,自由 OU 需約 `1/λ_min(A)`
+才弛豫到定態,此期間任何協方差自檢都會看到偏離 —— 而「實測協方差偏離」同時也是
+耦合項實作錯誤的症狀,兩者無法區分,且恰好落在 INV-7/INV-8 那個「無自暴露形式」
+的類別裡。精確採樣把這個混淆源頭掐掉。
+
+`g = 0` 時 `s` 與 `(q,p)` 完全解耦,故 T1/T2 表面上用不到這一層。仍排在最前面,
+因為 T1/T2 的共用 fixture 就是照 T0 的規矩建初態的 —— 採樣器錯了,後面每一層
+的初態都錯,而症狀要到 T3 才顯形。
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mgle import api
+
+pytestmark = pytest.mark.t0
+
+
+def test_stationary_covariance_solves_lyapunov(toy):
+    """`A P + P Aᵀ = -Σ Σᵀ`。這是 `P` 的定義,不是它的性質。"""
+    A = api.gle_drift_matrix(toy.gle)
+    Sigma = api.gle_diffusion_matrix(toy.gle, toy.cg.kT)
+    P = api.stationary_covariance(toy.gle, toy.cg.kT)
+    residual = A @ P + P @ A.T + Sigma @ Sigma.T
+    scale = float(jnp.linalg.norm(Sigma @ Sigma.T))
+    assert float(jnp.linalg.norm(residual)) < 1e-10 * scale, residual
+
+
+def test_stationary_covariance_is_kT_identity(toy):
+    """`P = kT · I` —— INV-3 的參數化逼出來的,不是外加的。
+
+    由 `A + Aᵀ = -2 L Lᵀ`(`K` 反對稱,抵消)與 `Σ Σᵀ = 2 kT L Lᵀ`,Lyapunov 方程
+    的解只能是 `kT · I`。這條一旦不成立,唯一可能是 `Σ` 被當成獨立參數學了 ——
+    INV-3 明列的**唯一逃逸口**。
+
+    > 記號見 §5.3「記號約定」:`P ≡ ⟨ssᵀ⟩ = k_BT·I`。spec 初稿曾在 §2.1、§10 寫作
+    > `N(0, k_BT P)`,與 `P = k_BT·I` 並存會得出 `(k_BT)²I`,已全文統一為 `P`。
+    > 本測試斷言的是 Lyapunov 一致性(FDT 真正掛著的那一項),故不依賴記號選擇。
+    """
+    P = api.stationary_covariance(toy.gle, toy.cg.kT)
+    d_s = toy.gle.L.shape[0]
+    expected = toy.cg.kT * jnp.eye(d_s)
+    assert float(jnp.max(jnp.abs(P - expected))) < 1e-10 * toy.cg.kT, P
+
+
+def test_sample_s_matches_stationary_covariance(toy, key):
+    """實測協方差 = `P`。樣本量給到 2 萬,容差按 `√(2/n)` 的抽樣誤差訂。"""
+    d_s = toy.gle.L.shape[0]
+    n = 20_000
+    s = api.sample_s(key, toy.gle, toy.cg, (n, d_s))
+    assert s.shape == (n, d_s)
+
+    emp = np.asarray(jnp.einsum("ni,nj->ij", s, s) / n)
+    P = np.asarray(api.stationary_covariance(toy.gle, toy.cg.kT))
+    tol = 6.0 * np.sqrt(2.0 / n) * float(np.max(np.abs(P)))   # ~6σ
+    assert np.max(np.abs(emp - P)) < tol, f"emp=\n{emp}\nP=\n{P}"
+
+    mean = np.asarray(jnp.mean(s, axis=0))
+    assert np.max(np.abs(mean)) < 6.0 * np.sqrt(toy.cg.kT / n)
+
+
+def test_sample_s_is_not_a_zero_start(toy, key):
+    """把 T0 明文點名的失敗模式釘成斷言:採樣器不得回傳零或常數。"""
+    d_s = toy.gle.L.shape[0]
+    s = api.sample_s(key, toy.gle, toy.cg, (512, d_s))
+    assert float(jnp.max(jnp.abs(s))) > 0.0, "s 全零 —— 正是 T0 禁止的起跑方式"
+    assert float(jnp.min(jnp.std(s, axis=0))) > 0.1 * np.sqrt(toy.cg.kT)
+
+
+def test_sample_s_is_deterministic_given_key(toy, key):
+    """同 key 同結果 —— 否則失敗的 T1/T2 無法逐位重現。"""
+    d_s = toy.gle.L.shape[0]
+    a = api.sample_s(key, toy.gle, toy.cg, (64, d_s))
+    b = api.sample_s(key, toy.gle, toy.cg, (64, d_s))
+    assert np.array_equal(np.asarray(a), np.asarray(b))
+    c = api.sample_s(jax.random.split(key)[0], toy.gle, toy.cg, (64, d_s))
+    assert not np.array_equal(np.asarray(a), np.asarray(c))

@@ -1,0 +1,31 @@
+[project]
+name = "mgle"
+version = "0.0.0"
+description = "多尺度可微模擬器 — 細粒度粒子 + 可學習跨尺度粗粒化 + GLE 長時程積分"
+requires-python = ">=3.11"
+dependencies = ["jax>=0.4.30", "numpy>=1.26"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "--strict-markers"
+markers = [
+  "calibration: 量測工具自校準。不依賴 mgle 實作,必須恆綠 —— 它綠了,下面各層的紅才可信。",
+  "t0: T0 前置條件(§10)—— s 從定態協方差精確採樣。",
+  "t1: T1(§10)—— g≡0 且 w 凍結:能量守恆,驗證基礎積分器。",
+  "t2: T2(§10)—— g≡0 且 w=w(q):能量守恆,驗證 ∂w/∂q 與隱式微分的力一致性。",
+  "t3: T3(§10)—— 固定 g>0:定態溫度。",
+  "t4: T4(§10)—— g 跨越 κ₀ 的合成軌跡。",
+  "t5: T5(§10)—— 含重聚類事件的長軌跡。",
+  "slow: 長軌跡 / 多步長掃描,單測耗時以十秒計。",
+]
