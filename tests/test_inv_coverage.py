@@ -79,11 +79,14 @@ def test_gamma_kernel_uses_one_and_the_same_C(toy):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="`h < δ_c` 的跳過尚未實作(INV-8 的計算優化部分),"
-           "`CGParams.delta_c` 目前在 src/ 除欄位宣告零使用。"
-           "落地時本測試要驗:跳過對能量收支的貢獻在容差以下,且保守力層 V_eff "
-           "仍對全部 M_max 個 slot 計算 —— 後者一併跳過是比溫度漂移更基礎的破壞。",
+    reason="GLE 耦合層的跳過尚未實作(INV-8 的計算優化部分)。"
+           "落地時判準必須寫在**被忽略的量**上:γ_I·‖Cᵀs_I‖ < δ_Γ,**不是** h < δ_c —— "
+           "h 線性進 V_eff 但只有 √h 進耦合,寫在 h 上會差一個平方根,"
+           "而且 ‖s‖ 大的單元會被錯誤跳過。δ_Γ 與保守力層的 δ_V 是兩個獨立容差,"
+           "δ_Γ = δ_V² 只是兩者恰好相等時的特例,不得寫死(spec §2.1)。"
+           "另需驗:保守力層 V_eff 仍對全部 M_max 個 slot 計算 —— "
+           "一併跳過是比溫度漂移更基礎的破壞。",
 )
-def test_delta_c_skip_is_below_the_energy_tolerance(toy):
-    """INV-8 的跳過條款:僅允許在 `h(m_I) < δ_c` 處跳過 GLE 耦合。"""
-    raise NotImplementedError("§2.1 的 h < δ_c 跳過")
+def test_gle_skip_criterion_is_on_the_product(toy):
+    """INV-8 的跳過條款:判準在 `γ_I·‖Cᵀs_I‖ < δ_Γ`,不在 `h` 上。"""
+    raise NotImplementedError("§2.1 的 GLE 耦合層跳過")
