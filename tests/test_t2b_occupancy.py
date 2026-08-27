@@ -163,6 +163,54 @@ def test_occupancy_force_is_bounded_by_the_spread_not_the_magnitude(toy, band_mo
     assert 1e-6 < ratio < 1.0, f"‖F^(A)‖/‖質心項‖ = {ratio:.4e}"
 
 
+def test_occupancy_force_depends_only_on_the_spread(toy, band_model):
+    """P1 的**比例關係**本身,不只是它的上界。
+
+    上一條驗的是 `‖F^(A)‖ ≤ spread·‖∂m/∂q‖` 這個**界**成立且比 `|h'V|` 的粗界緊。
+    但界成立不蘊含尺度就是 `spread` —— 界可以鬆到毫無資訊。這一條驗的是等號那側:
+    `F^(A)` 對 `coeff` 的**均勻分量完全不敏感**。
+
+    做法是直接用 P1 的 `λ` 自由度:拿**真實的** `∂m/∂q`,餵 `coeff = λ·1 + δ`,
+    掃 `λ` 十個數量級。`max|coeff|` 隨 `λ` 線性成長,`spread` 不動;若 `F^(A)` 的
+    尺度真是 `spread`,它必須逐位不變。
+
+    掃 `V_0` 分辨不了這件事:`coeff = h'(V+V_0)` 使 `spread` 與 `max` 同步
+    正比於 `V_0`,兩個候選一起成長。必須動 `coeff` 的均勻分量本身才分得開。
+
+    實測:`λ` 從 0 掃到 1e9,`‖F^(A)‖` 恆為 2.455153e-01,而 `max|coeff|` 從 1.97e-1
+    長到 1e9。完全均勻的 `coeff` 給出 8.4e-15(相對 7.2e-16)。
+
+    殘餘偏差**隨 `λ` 線性成長**(`λ = 1e4` 時 1.0e-12),那正是 `Σ_I λ·∂m_I/∂q` 這個
+    精確相消在浮點上的舍入殘留,量級 `eps·λ·‖∂m/∂q‖`。容差因此也必須正比於 `λ`;
+    寫成固定容差會在大 `λ` 處誤判。偏差以這個**形式**成長,本身就是又一層確認 ——
+    若 `F^(A)` 真的對均勻分量有反應,偏差會遠大於舍入且不必是線性的。
+    """
+    jac = systems.occupancy_force_terms(band_model, toy.q0)["jac"]
+    coeff = systems.occupancy_force_terms(band_model, toy.q0)["coeff"]
+    delta = coeff - jnp.mean(coeff)
+
+    def occupancy_force(c):
+        return jnp.einsum("I,Ijk->jk", c, jac)
+
+    reference = float(jnp.linalg.norm(occupancy_force(delta)))
+    jac_norm = float(jnp.linalg.norm(jac))
+    eps = float(np.finfo(np.float64).eps)
+    for lam in (1.0, 1e2, 1e4, 1e6, 1e9):
+        shifted = float(jnp.linalg.norm(occupancy_force(delta + lam)))
+        tol = 1e-14 + 100.0 * eps * lam * jac_norm     # 舍入上界,正比於 λ
+        assert abs(shifted - reference) <= tol, (
+            f"λ = {lam:g} 使 ‖F^(A)‖ 從 {reference:.9e} 變成 {shifted:.9e},"
+            f"偏差 {abs(shifted-reference):.3e} 超過舍入上界 {tol:.3e} —— "
+            "F^(A) 對均勻分量不該有反應,先查 Σ_I ∂m_I/∂q 是否為零"
+        )
+
+    uniform = float(jnp.linalg.norm(occupancy_force(jnp.ones_like(coeff) * 3.7)))
+    scale = 3.7 * float(jnp.linalg.norm(jac))
+    assert uniform / scale < 1e-12, (
+        f"完全均勻的 coeff 給出 ‖F^(A)‖ = {uniform:.3e}(相對 {uniform/scale:.3e})"
+    )
+
+
 # ---------------------------------------------------------------- ε_reg 守衛
 
 def test_eps_reg_guard_holds_when_a_slot_underflows(toy):
