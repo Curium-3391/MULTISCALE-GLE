@@ -188,11 +188,21 @@ def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:
 
 
 def make_dynamic_model(sys: ToySystem, *, g: float = 0.0, epsilon: float = 0.5,
-                       max_iter: int = 1000, tol: float = 1e-12) -> api.Model:
-    """T2:動態模式。`epsilon` 固定不退火(§4.1)。"""
+                       tau_b: float = 1.0, b=None,
+                       max_iter: int = 4000, tol: float = 1e-12) -> api.Model:
+    """T2:動態模式。`epsilon` 固定不退火(§4.1),列邊際走 KL 軟錨定。
+
+    `tau_b = 1.0` 與均勻 `b = N/M_max` 都是**佔位值,不是預設建議**:
+    `τ_b` 的數值窗口是 §4.6 的 [TBD],而 `b` 的形式是尚未決議的架構選擇
+    (均勻 `b` 會把質量灌進空槽)。兩者都由呼叫端顯式給定,不埋進實作。
+    """
+    n = sys.q0.shape[0]
+    if b is None:
+        b = jnp.full((sys.cg.M_max,), n / sys.cg.M_max)
     return api.Model(masses=sys.masses, v_fine=sys.v_fine, v_eff=sys.v_eff,
                      assignment=api.SinkhornAssignment(cost_fn=sys.cost_fn,
-                                                       epsilon=epsilon,
+                                                       epsilon=epsilon, tau_b=tau_b,
+                                                       b=jnp.asarray(b),
                                                        max_iter=max_iter, tol=tol),
                      cg=sys.cg, gle=sys.gle, g=g)
 
