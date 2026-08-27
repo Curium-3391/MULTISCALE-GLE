@@ -11,6 +11,8 @@ T1 能在 §4 整層還沒寫的時候就先綠,而 T2 紅時可以確定病灶�
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -165,15 +167,72 @@ def test_no_secular_energy_drift(toy, long_run):
         "該調的是取樣密度或軌跡長度,不是容差"
     )
 
+# ---------------------------------------------------------------- 動量
+
+EPS_SCAN = (2.0, 1.0, 0.5)
+
+
+def _model_with_eps(toy, scale: float):
+    """同一個體系,只把 `ε_reg` 乘上 `scale`。"""
+    cg = dataclasses.replace(toy.cg, eps_reg=toy.cg.eps_reg * scale)
+    return dataclasses.replace(systems.make_frozen_model(toy, g=0.0), cg=cg)
+
+
+def test_residual_total_force_is_exactly_the_eps_reg_breaking(toy, state0):
+    """殘餘總力在 `ε_reg → 0` 時消失,且對 `ε_reg` 嚴格線性。
+
+    **這條取代了原本的「動量斜率統計上不顯著」。** 那個判據來自 §9.1 與 §10 T5,
+    但它不可能成立,理由是結構性的:`ε_reg` 破缺產生的殘餘力**期望值真的不是零**
+    (見下面的推導),而顯著性檢定沒有尺度 —— `z` 隨 `√T` 成長,軌跡夠長時任何
+    非零斜率都會越過任何門檻。於是那個判據測到的是軌跡長度,不是實作品質。
+
+    正確的判據是**歸因**:漂移必須完全由 `ε_reg` 解釋。推導(`w` 凍結,`h` 為常數):
+
+        ∂U/∂q_i = Σ_J G_J · w_iJ/(m_J+ε_reg),   G_J = Σ_I h_I ∂V_I/∂Q_J
+        Σ_i ∂U/∂q_i = Σ_J G_J · m_J/(m_J+ε_reg) = Σ_J G_J - ε_reg Σ_J G_J/(m_J+ε_reg)
+
+    而 `V_eff` 只依賴相對位置(§2.2 的硬性要求)⟹ `Σ_J G_J = 0`,故殘餘總力
+    **恰好**是 `ε_reg Σ_J G_J/(m_J+ε_reg)`,一階正比於 `ε_reg`,不含其他來源。
+
+    一個「持續注入型 bug」—— 力層不對稱、`w` 縮並寫錯、積分器動量洩漏 —— 不會隨
+    `ε_reg → 0` 一起消失。這才是 §10 T5 真正想分辨的那件事。
+
+    > `ε_reg = 0` 只在**這個測試體系**裡安全:`w` 凍結且稠密,每個 `m_I ≈ 4`,
+    > 碰不到 §2.2 那個 `0/0`。正式運行一律不得如此。
+    """
+    F0 = api.forces(state0, _model_with_eps(toy, 0.0))
+    residual0 = float(jnp.linalg.norm(jnp.sum(F0, axis=0)))
+    scale0 = float(jnp.linalg.norm(F0))
+    assert residual0 / scale0 < 1e-13, (
+        f"ε_reg=0 時殘餘總力仍有 {residual0:.3e}(力的量級 {scale0:.3e})—— "
+        "有一個與 ε_reg 無關的動量來源,那是真的 bug"
+    )
+
+    ratios = []
+    for s in EPS_SCAN:
+        model = _model_with_eps(toy, s)
+        F = api.forces(state0, model)
+        ratios.append(float(jnp.linalg.norm(jnp.sum(F, axis=0))) / model.cg.eps_reg)
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.05, f"|ΣF|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
+
 
 @pytest.mark.slow
-def test_total_momentum_has_no_significant_slope(toy, long_run):
-    """§9.1 的免費診斷量:檢**斜率**,不是瞬時偏離量。
+def test_momentum_drift_scales_linearly_with_eps_reg(toy, state0, key):
+    """軌跡層的同一條歸因:動量斜率也必須一階正比於 `ε_reg`。
 
-    `ε_reg` 造成的靜態破缺量級 `O(ε_reg/m_c)`,與持續注入型 bug 的單步偏離同量級,
-    瞬時值分不出兩者;只有斜率能區分「靜態破缺」與「像恆定小外力那樣被逐步累積成
-    久期漂移」的情形(§10 T5 的理由,此處提前當常開診斷用)。
+    上一條只看單一構型的力;這條看的是積分之後真正累積出來的東西。兩者都需要 ——
+    力對了但積分器自己漏動量(例如 B 步寫得不對稱),只有這條看得到。
     """
-    for axis in range(long_run.momentum.shape[1]):
-        fit = stats.hac_slope(long_run.t, long_run.momentum[:, axis])
-        assert not fit.significant, f"軸 {axis} 動量斜率顯著:{fit}"
+    n = int(round(40.0 / DT_LONG))
+    ratios = []
+    for s in EPS_SCAN:
+        model = _model_with_eps(toy, s)
+        traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
+        slope = np.array([stats.hac_slope(traj.t, traj.momentum[:, a]).slope
+                          for a in range(traj.momentum.shape[1])])
+        ratios.append(float(np.linalg.norm(slope)) / model.cg.eps_reg)
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.10, f"|斜率|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
