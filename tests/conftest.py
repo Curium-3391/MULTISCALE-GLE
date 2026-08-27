@@ -19,7 +19,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 # 層序。calibration 排最前:量測工具壞掉時,下面每一層的綠都不可信。
-TIER_ORDER = ["calibration", "t0", "t1", "t2", "t3", "t4", "t5"]
+TIER_ORDER = ["calibration", "t0", "t1", "t2", "t2b", "t3", "t4", "t5"]
 _TIER_INDEX = {name: i for i, name in enumerate(TIER_ORDER)}
 
 _failed_tiers: dict[str, str] = {}

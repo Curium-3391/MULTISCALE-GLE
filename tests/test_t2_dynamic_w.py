@@ -70,7 +70,7 @@ def test_plan_marginals(toy, model):
     deviation = float(jnp.max(jnp.abs(m - b) / b))
     assert deviation > 0.1, (
         f"列和只偏離錨點 {deviation:.3e} —— 幾乎被釘死,等於退回平衡 OT。"
-        f"查 τ_b={model.assignment.tau_b} 是否過大,或列更新是否寫成 α ← α - θ log(m/b)"
+        f"查 τ_KL={model.assignment.tau_kl} 是否過大,或列更新是否寫成 α ← α - θ log(m/b)"
     )
 
 
@@ -129,7 +129,8 @@ def test_wrong_column_update_is_caught_by_the_residual(toy, model):
     a = model.assignment
     cost = a.cost_fn(toy.q0)
     log_b = jnp.log(a.b)
-    theta = min(0.5, a.epsilon / (a.epsilon + a.tau_b))
+    tau_b = a.tau_kl / a.epsilon                       # logit 單位的內部量
+    theta = min(0.5, a.epsilon / (a.epsilon + tau_b))
 
     alpha = jnp.zeros(cost.shape[1], cost.dtype)
     for _ in range(4000):                                    # 錯誤更新
@@ -139,7 +140,7 @@ def test_wrong_column_update_is_caught_by_the_residual(toy, model):
     assert float(jnp.max(jnp.abs(m_wrong - a.b) / a.b)) < 1e-6, (
         "錯誤更新竟然沒有收斂到 m = b,這條對照的前提不成立"
     )
-    resid = float(jnp.max(jnp.abs(alpha + a.tau_b * (jnp.log(m_wrong) - log_b))))
+    resid = float(jnp.max(jnp.abs(alpha + tau_b * (jnp.log(m_wrong) - log_b))))
     assert resid > a.delta_fp * 1e3, (
         f"錯誤更新的殘差只有 {resid:.3e},未明顯超過 δ_fp={a.delta_fp:g} —— "
         "殘差斷言分辨不出分支,失去意義"
@@ -204,7 +205,7 @@ def test_cell_masses_are_not_pinned_and_respond_to_q(toy, model):
     rel = float(jnp.linalg.norm(dm)) / float(jnp.linalg.norm(m))
     assert rel > 1e-3, (
         f"∂m/∂q 的相對量級只有 {rel:.3e} —— 佔據度閘門空轉,INV-8 沒有作用對象,"
-        f"而本層測試會照樣全綠。查 τ_b={model.assignment.tau_b} 是否過大"
+        f"而本層測試會照樣全綠。查 τ_KL={model.assignment.tau_kl} 是否過大"
     )
 
     # 切向量非零還不夠:質量分佈本身也必須隨構型移動。

@@ -37,6 +37,7 @@ from jax.scipy.special import logsumexp
 
 __all__ = [
     "weights",
+    "logit_tau",
     "column_potential",
     "fixed_point_residual",
     "log_cell_mass",
@@ -68,6 +69,11 @@ def _residual(alpha, cost, epsilon, tau_b, log_b):
     力不再是任何 `H` 的梯度(INV-2),症狀是能量單調漂移。
     """
     return alpha + tau_b * (log_cell_mass(cost, epsilon, alpha) - log_b)
+
+
+def logit_tau(assignment) -> float:
+    """`τ_b = τ_KL / ε` —— 加在 logits 上的對偶尺度。內部量,不對外暴露。"""
+    return assignment.tau_kl / assignment.epsilon
 
 
 def _iterate(cost, epsilon, tau_b, log_b, max_iter, tol):
@@ -132,11 +138,13 @@ def fixed_point_residual(assignment, q) -> jax.Array:
     「比較軟的錨點」,前向 `w` 正常、能量帳正常,只有梯度悄悄變成別的分支的。
     """
     cost = assignment.cost_fn(q)
+    if assignment.tau_kl == 0.0:
+        return jnp.zeros((), cost.dtype)      # 分支 1 沒有不動點,殘差恆為 0
+    tau_b = logit_tau(assignment)
     log_b = jnp.log(assignment.b)
-    alpha = column_potential(cost, assignment.epsilon, assignment.tau_b, log_b,
+    alpha = column_potential(cost, assignment.epsilon, tau_b, log_b,
                              assignment.max_iter, assignment.tol)
-    return jnp.max(jnp.abs(_residual(alpha, cost, assignment.epsilon,
-                                     assignment.tau_b, log_b)))
+    return jnp.max(jnp.abs(_residual(alpha, cost, assignment.epsilon, tau_b, log_b)))
 
 
 def weights(assignment, q: jax.Array) -> jax.Array:
@@ -150,7 +158,14 @@ def weights(assignment, q: jax.Array) -> jax.Array:
         return assignment.w
 
     cost = assignment.cost_fn(q)
-    eps, tau_b = assignment.epsilon, assignment.tau_b
+    eps = assignment.epsilon
+
+    # 分支 1:`τ_KL = 0` 是追蹤期的靜態分支,不是 lax.cond —— 它編出來的圖裡根本沒有
+    # 不動點求解,對外的語意也不同(閉式 vs 隱式微分)。與 INV-2 的顯式開關同一原則。
+    if assignment.tau_kl == 0.0:
+        return jax.nn.softmax(-cost / eps, axis=1)
+
+    tau_b = logit_tau(assignment)
     log_b = jnp.log(assignment.b)
     alpha = column_potential(cost, eps, tau_b, log_b, assignment.max_iter, assignment.tol)
 

@@ -151,12 +151,16 @@ class SinkhornAssignment:
     即破壞保守性。
 
     **邊際:行硬約束 + 列 KL 軟錨定**(不平衡 OT)。行和 `Σ_I w_iI = 1`(§2.2)由
-    row-softmax 閉式滿足;列和以強度 `tau_b` 的 KL 軟錨向 `b`,**不被釘死**。
+    row-softmax 閉式滿足;列和以強度 `tau_kl` 的 KL 軟錨向 `b`,**不被釘死**。
 
     平衡 OT(硬列邊際)會使 `m_I ≡ b_I`、`∂m/∂q ≡ 0`,佔據度閘門 `h(m_I)` 退化成
-    常數乘子,INV-8 整套機制空轉。`tau_b` 兩端都通向被禁止的形式:`→ 0` 是純行
-    softmax(閉式,沒有不動點,§4.3 無對象);`→ ∞` 是平衡 OT。故它是**顯式旗標**,
-    數值預設未定,見 §4.6。
+    常數乘子,INV-8 整套機制空轉。
+
+    `tau_kl`:**能量單位**的列 KL 權重。加在 logits 上的對偶尺度是 `τ_KL/ε`,
+    只是內部量 —— 以 logit 單位對外暴露會使 `τ_KL` 與 `ε` 不是獨立旋鈕,改 `ε`
+    會靜默平移窗口(見 `mgle.assign`)。`τ_KL → ∞` 退回平衡 OT;`τ_KL = 0` 是
+    **一等模式**(分支 1:閉式 row softmax,無不動點,§4.3 無對象),不是 debug 旗標。
+    數值窗口未定,見 §4.6。
 
     `b`:列錨點,(M_max,),單位與 `m_I` 相同(質量,非機率)。**其形式是尚未決議的
     架構選擇** —— 均勻 `b` 會把質量主動灌進空槽,破壞 `k ≥ 2` 論證所依賴的
@@ -170,7 +174,7 @@ class SinkhornAssignment:
 
     cost_fn: Callable[[Array], Array]
     epsilon: float
-    tau_b: float
+    tau_kl: float
     b: Array
     max_iter: int = 1000
     tol: float = 1e-12
