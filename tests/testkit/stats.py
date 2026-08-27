@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 
 __all__ = ["SlopeFit", "hac_slope", "convergence_order", "oscillation_amplitude",
-           "drift_fraction"]
+           "rms_deviation", "drift_fraction"]
 
 
 @dataclass(frozen=True)
@@ -119,9 +119,28 @@ def convergence_order(dts, errors) -> float:
 
 
 def oscillation_amplitude(values) -> float:
-    """`max |x - x₀|` —— 辛積分器的能量誤差是有界振盪,量的是振幅不是終點偏差。"""
+    """`max |x - x₀|` —— 辛積分器的能量誤差是有界振盪,量的是振幅不是終點偏差。
+
+    **收斂階不要用這個量。** 它是單點極值,對「振盪的哪一相位落在窗口裡」極度敏感,
+    在混沌體系上散佈很大:同一個實作、四個不同體系,擬合出的階橫跨 [1.911, 2.117];
+    運氣差的抽樣可以低到 1.664。用 `rms_deviation`,理由見它的 docstring。
+    """
     v = np.asarray(values, dtype=np.float64).ravel()
     return float(np.max(np.abs(v - v[0])))
+
+
+def rms_deviation(values) -> float:
+    """`sqrt(mean((x - x₀)²))` —— 收斂階的指標用這個。
+
+    與 `oscillation_amplitude` 同樣正比於振幅(故同樣是 `O(Δt²)`),但它在整個窗口上
+    平均,不被單一極值主導。實測散佈:四個體系的擬合階,`max` 橫跨 0.206,
+    `rms` 橫跨 0.047,窄了四倍。
+
+    這是同一個教訓的第四次:**指標要挑有分辨力的那個,並且用實測散佈證明**,
+    不要挑第一個想到的然後調容差。前三次見 §15.5。
+    """
+    v = np.asarray(values, dtype=np.float64).ravel()
+    return float(np.sqrt(np.mean((v - v[0]) ** 2)))
 
 
 def drift_fraction(fit: SlopeFit, t, scale: float) -> float:

@@ -63,12 +63,17 @@ def test_energy_is_conserved_with_a_cell_in_the_band(toy, band_model, key):
 
     `F^(A)` 是 `H` 的真梯度的一部分,不是額外的力。它出現不該讓能量帳有任何變化;
     若有,是 `∂m/∂q` 那條鏈的梯度不完整(INV-2 在 `m` 上的翻版)。
+
+    收斂階的指標是 `rms ΔH` 而非 `max|ΔH|`。後者是單點極值,對「振盪的哪一相位落在
+    窗口裡」極度敏感:同一個實作、四個體系,`max` 擬合出的階橫跨 [1.911, 2.117],
+    運氣差的抽樣低到 1.664;`rms` 橫跨 [1.909, 2.044]。校準層另有一條證明 `rms`
+    沒有把訊號一起平均掉(辛 Euler 仍被判為一階)。
     """
     state = systems.initial_state(toy, key)
     errs = []
     for dt in (0.02, 0.01, 0.005):
         traj = systems.run_trajectory(band_model, state, dt, int(round(20.0 / dt)), key)
-        errs.append(stats.oscillation_amplitude(traj.energy))
+        errs.append(stats.rms_deviation(traj.energy))
     order = stats.convergence_order((0.02, 0.01, 0.005), errs)
     assert 1.8 < order < 2.2, f"order={order:.3f}, errs={errs}"
 

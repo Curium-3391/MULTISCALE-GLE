@@ -20,6 +20,7 @@ T2 便退化成自洽性檢查,測不出 INV-2 的 detach —— 這正是 INV-6
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Protocol, Union
 
@@ -65,9 +66,27 @@ __all__ = [
 class CGParams:
     """粗粒層參數(§2.1、§2.2)。
 
-    三尺度排序(§2.2 設計規則 4)必須成立::
+    **`eps_reg` 是推導量,不是自由欄位。** 三尺度排序(§2.2 設計規則 4)
 
-        eps_reg  ≪  (delta_c 對應的 m)  ≪  m_c
+        eps_reg  ≪  m(delta_c)  ≪  m_c
+
+    先前只寫在 docstring 裡,而 §2.2 自己建議的預設值不滿足它 —— 差 5 倍且方向相反,
+    與體系尺度無關。挑一個新常數只是把同一個自由度換個值,它仍然**可以設錯而且不會
+    報錯**。故改為由構造保證:
+
+        eps_reg ≡ max( gamma_reg · m(delta_c),  eps_floor ),    m(delta_c) = m_c·atanh(√delta_c)
+
+    `delta_c` 或 `m_c` 一動,`eps_reg` 自動跟著動,排序不可能再被違反。理由與 INV-3 的
+    `Σ = √(2k_BT)·L` 完全平行:**把一個「可以設錯而且不會報錯」的自由度變成沒有這個
+    自由度**。本 spec 已用過兩次(`Σ` 由 `L` 推、`h` 折進 `√(g·h)`),這是第三次。
+
+    `m(delta_c)` 的反解對 `h = tanh²(m/m_c)` 成立;換 `h` 要一併換這裡。
+
+    `eps_floor` 純粹是浮點下限,防止有人把 `delta_c` 調到荒謬的小值使 `eps_reg` 下溢,
+    **不是物理參數**。任何合理設定下第一項都遠大於它。
+
+    掃描 `eps_reg`(T1/T2 的歸因測試)靠改 `gamma_reg`,不是改 `eps_reg` —— 後者已無
+    此欄位,`dataclasses.replace(cg, eps_reg=...)` 會直接 TypeError。
 
     `M_max` 為固定上限,張量形狀恆定不隨 `M` 變化(§2.1)。
     `M > M_max` 必須硬錯誤,不得靜默丟棄單元。
@@ -75,9 +94,20 @@ class CGParams:
 
     M_max: int
     m_c: float
-    eps_reg: float
     delta_c: float
     kT: float
+    gamma_reg: float = 0.01
+    eps_floor: float = 1e-12
+
+    @property
+    def m_delta_c(self) -> float:
+        """`m(δ_c)`:`h(m) = δ_c` 的解,亦即跳過門檻對應的質量。"""
+        return self.m_c * float(math.atanh(math.sqrt(self.delta_c)))
+
+    @property
+    def eps_reg(self) -> float:
+        """`Q_I = μ_I/(m_I + ε_reg)` 的分母正則。**推導量,不可獨立設定。**"""
+        return max(self.gamma_reg * self.m_delta_c, self.eps_floor)
 
 
 @dataclass(frozen=True)

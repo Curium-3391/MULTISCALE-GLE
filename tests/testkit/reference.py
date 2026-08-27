@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 __all__ = ["harmonic_verlet", "harmonic_euler", "ar1_series", "verlet_fine_only",
-           "verlet_custom_force"]
+           "verlet_custom_force", "harmonic_symplectic_euler"]
 
 
 def harmonic_verlet(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
@@ -29,6 +29,25 @@ def harmonic_verlet(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
         p += -q * 0.5 * dt
         q += p * dt
         p += -q * 0.5 * dt
+        ts[k + 1] = (k + 1) * dt
+        Hs[k + 1] = 0.5 * (p * p + q * q)
+    return ts, Hs
+
+
+def harmonic_symplectic_euler(dt: float, t_end: float, q0: float = 1.0, p0: float = 0.0):
+    """同一系統,辛 Euler(半隱式)。**一階**:能量誤差有界但 `O(Δt)`。
+
+    校準 `rms_deviation` 用:它必須能把一階和二階分開。顯式 Euler 是發散的,
+    分不出「階數」;辛 Euler 有界而一階,正是需要的對照。
+    """
+    n = int(round(t_end / dt))
+    q, p = float(q0), float(p0)
+    ts = np.empty(n + 1)
+    Hs = np.empty(n + 1)
+    ts[0], Hs[0] = 0.0, 0.5 * (p * p + q * q)
+    for k in range(n):
+        p = p - dt * q          # 先用舊 q 更新 p
+        q = q + dt * p          # 再用新 p 更新 q
         ts[k + 1] = (k + 1) * dt
         Hs[k + 1] = 0.5 * (p * p + q * q)
     return ts, Hs
