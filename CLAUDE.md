@@ -37,3 +37,32 @@ T1/T2 是唯一還有精確守恆量可用的窗口,故測試先於實作寫成�
 
 每條 INV「被違反時會紅的測試」以及還沒有守衛的那幾條,見 [`INV_COVERAGE.md`](./INV_COVERAGE.md)。
 該表要跟著每一層實作更新 —— 重點不只是新機制有沒有守衛,還有**舊守衛的覆蓋範圍有沒有縮水**。
+
+## 給 Claude Code 的操作須知
+
+本檔會被 Claude Code 每次開 session 自動載入(`README.md` 與 `INV_COVERAGE.md` **不會**)。
+以下是新 session 拿不到、又非知道不可的幾條。
+
+**跑測試**
+
+```bash
+.venv/bin/python -m pytest tests                 # 全部,約 5 分鐘
+.venv/bin/python -m pytest tests -m "not slow"   # 跳過長軌跡,約 1 分鐘
+```
+
+- `float64` 是必要條件,`conftest.py` 已設。float32 下 `O(Δt²)` 的能量振幅會沉進舍入雜訊,
+  收斂階擬合失效 —— 症狀長得像實作 bug,實則是環境 bug。
+- **`skipped` 是訊號不是雜訊**:INV-6 的層序門禁在前一層失敗時會跳過後面各層,
+  並印出是哪一層擋住的。看到大量 skip,先修被點名的那一層,不要用 `-p no:randomly` 之類繞過。
+
+**`xfail(strict=True)` 的佔位測試**
+
+`tests/test_inv_coverage.py` 裡的佔位在對應機制落地那天會 XPASS,而 strict 使 XPASS **算失敗**。
+那是設計,不是壞掉:它在正確的時刻叫一次,逼人把佔位改成真斷言。
+**不要用移除標記的方式讓它變綠。**
+
+**改動時的兩條紅線**
+
+- INV 的編號只增不改。要新增往後接,不要重排。
+- 數值約束若寫成「建議值」,必須同時有一個把預設值代進去的檢查。
+  §2.2 曾有兩段各自正確的推導彼此矛盾,存活了整個 T0–T2b,因為沒有人代過(§15.8)。
