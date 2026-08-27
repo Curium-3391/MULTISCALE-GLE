@@ -180,6 +180,40 @@ def test_w_dependence_on_q_is_strong_enough_to_matter(toy, model):
     )
 
 
+def test_cell_masses_are_not_pinned_and_respond_to_q(toy, model):
+    """**非空洞性前置檢查**:`‖∂m/∂q‖` 的相對量級必須 `> 1e-3`。
+
+    與上一條 `test_w_dependence_on_q_is_strong_enough_to_matter` 同一性質、同一位置:
+    若 `m` 不隨 `q` 變,`h(m_I)` 只是常數乘子,INV-8 的整套佔據度機制空轉,
+    而本層所有測試照樣全綠 —— 缺的正是這條斷言,列邊際缺陷才通過了 T2。
+
+    **此測試是反轉來的,不是新增的。** 它先前叫
+    `test_balanced_marginals_pin_every_cell_mass`,斷言的是相反的事:平衡 Sinkhorn
+    釘死列邊際 ⟹ `m_I ≡ N/M_max`,與構型無關。當時寫它是為了把一個**尚未決議**的
+    架構事實釘住,並明說「架構改成不平衡 OT 的那天它會紅,那正是它的用途:逼一次
+    回頭檢視,而不是讓 INV-8 靜靜地繼續是死碼」。那天到了,所以反轉而非刪除 ——
+    保留同一條測試的沿革,`git blame` 才追得到當初為什麼加它。
+
+    實測(`τ_b = 1.0`、均勻 `b`):相對量級 3.95e-2;平衡 OT 是 ~1e-15。
+    """
+    q = toy.q0
+    d = jax.random.normal(jax.random.key(11), q.shape)
+    d = d / jnp.linalg.norm(d)
+    m, dm = jax.jvp(lambda x: api.cell_mass(api.assignment_weights(model.assignment, x)),
+                    (q,), (d,))
+    rel = float(jnp.linalg.norm(dm)) / float(jnp.linalg.norm(m))
+    assert rel > 1e-3, (
+        f"∂m/∂q 的相對量級只有 {rel:.3e} —— 佔據度閘門空轉,INV-8 沒有作用對象,"
+        f"而本層測試會照樣全綠。查 τ_b={model.assignment.tau_b} 是否過大"
+    )
+
+    # 切向量非零還不夠:質量分佈本身也必須隨構型移動。
+    piled = api.cell_mass(api.assignment_weights(model.assignment, jnp.zeros_like(q)))
+    assert float(jnp.max(jnp.abs(piled - m))) > 0.1 * float(jnp.mean(m)), (
+        f"把全部粒子堆到同一點,m_I 幾乎不動:{np.asarray(piled)} vs {np.asarray(m)}"
+    )
+
+
 @pytest.mark.parametrize("seed", [0, 1])
 def test_plan_jacobian_matches_finite_difference(toy, model, seed):
     """隱式微分求得的 `∂w/∂q` 必須等於不動點的真實導數(§4.3)。
@@ -271,38 +305,6 @@ def _model_with_eps(toy, scale: float):
     return dataclasses.replace(systems.make_dynamic_model(toy, g=0.0), cg=cg)
 
 
-def test_balanced_marginals_pin_every_cell_mass(toy, model):
-    """`m_I ≡ N/M_max`,與構型無關。
-
-    **這條不是在慶祝一個好性質,是把一個尚未決議的架構事實釘住。**
-
-    §4.1 說分配算子是熵正則 OT(Sinkhorn),§2.2 只釘了行邊際 `Σ_I w_iI = 1`;
-    第二邊際 spec 從未指定。本測試取最直白的讀法 —— 平衡 OT,`b = 1/M_max · 1`
-    —— 於是列和被釘死,**所有單元質量恆等於 `N/M_max`,不隨 `q` 變化**。
-
-    後果是 INV-8 的佔據度機制整個落空:`h(m_I)` 是常數,`√(g·h)` 退化成 `√g` 乘一個
-    數,`h(m_I) < δ_c` 的跳過永遠不觸發,`M_max` 也永遠沒有空 slot 可言。
-    §2.1 那段論證證明了 `m_I` **連續**(`ε > 0` ⟹ 計劃稠密 ⟹ 沒有精確的零),
-    然後當成 `m_I` **會變**在用 —— 連續不蘊含會變。
-
-    要讓 `m_I` 真的浮動,分配算子必須是**半鬆弛或不平衡** OT(第二邊際自由或帶
-    KL 懲罰),那不在目前的 `SinkhornAssignment` 契約裡。選項與取捨見 README 的
-    「待決:OT 的第二邊際」。
-
-    此測試在架構改成不平衡 OT 的那天會紅 —— 那正是它的用途:逼一次回頭檢視,
-    而不是讓 INV-8 靜靜地繼續是死碼。
-    """
-    n = toy.q0.shape[0]
-    w = api.assignment_weights(model.assignment, toy.q0)
-    m = api.cell_mass(w)
-    expected = n / toy.cg.M_max
-    assert float(jnp.max(jnp.abs(m - expected))) < 1e-9, m
-
-    q_shifted = toy.q0 + 0.5 * jax.random.normal(jax.random.key(9), toy.q0.shape)
-    m2 = api.cell_mass(api.assignment_weights(model.assignment, q_shifted))
-    assert float(jnp.max(jnp.abs(m2 - expected))) < 1e-9, m2
-
-
 def test_momentum_breaking_appears_and_scales_with_eps_reg(toy, state0):
     """`ε_reg` 的平移破缺**首次成為可觀測量**,並在此驗它的量級。
 
@@ -320,6 +322,14 @@ def test_momentum_breaking_appears_and_scales_with_eps_reg(toy, state0):
     3. `|Σ_i F_i|/|F| < ε_reg/m_c` —— **§11-5 那條量級斷言的首次實測**。
        至今它只有推導。前置因子依體系而定(本體系 0.0084),故這是上界檢查,
        不是預測值檢查。
+
+    **殘餘的 0.25% 是二階項,不是雜訊。** `|ΣF|/ε_reg` 隨 `ε_reg` 遞減而**單調**
+    收斂:0.289299 → 0.289693 → 0.289886 → 0.289981 → 0.290029。純雜訊不會單調。
+    擬合 `|ΣF|/ε_reg = c₁ + c₂·ε_reg` 得 `c₁ = 0.290079`、`c₂ = -0.0487`,線性殘差
+    3.3e-6(相對 1.1e-5)—— 亦即偏離線性的**方式**正是
+    `|ΣF| = c₁·ε_reg + c₂·ε_reg² + …` 的下一階。這比「16 倍範圍內離散度 0.25%」
+    是更強的確認:不只量級對,連偏離的函數形式都對。下面 5% 的容差是給 `c₂`
+    留的餘裕,不是雜訊帶。
     """
     f0 = api.forces(state0, _model_with_eps(toy, 0.0))
     residual0 = float(jnp.linalg.norm(jnp.sum(f0, axis=0)))
