@@ -21,6 +21,8 @@ from typing import Callable, Protocol, Union
 
 import jax
 
+from mgle import gle as _gle
+
 Array = jax.Array
 
 __all__ = [
@@ -81,6 +83,10 @@ class GLEParams:
         Γ(t) = C e^{At} Cᵀ 兩側同一個 C,禁止獨立的 B
 
     `L` 對角下限使 `τ_M` 獲得構造性上界 `1/lambda_floor`(§5.3、§14.1)。
+
+    這些約束在 `mgle.gle` 裡以**冪等投影**實現,不是斷言 —— 合法的參數原樣通過,
+    不合法的直接投影回約束集。§10 T3 另有一組一次性結構檢查,驗的是參數**怎麼來的**
+    (`Σ` 是否在優化器參數列表裡、`Γ` 兩側是否同一個 `C`),投影管不到那一層。
     """
 
     L: Array           # (d_s, d_s) 下三角
@@ -260,12 +266,12 @@ def baoab_step(state: State, model: Model, dt: float, key: Array) -> State:
 
 def gle_drift_matrix(gle: GLEParams) -> Array:
     """`A = -L Lᵀ + K`,(d_s, d_s)。INV-3。"""
-    raise NotImplementedError("INV-3 漂移矩陣")
+    return _gle.drift_matrix(gle)
 
 
 def gle_diffusion_matrix(gle: GLEParams, kT: float) -> Array:
     """`Σ = √(2 kT) · L`,(d_s, d_s)。**推導量,禁止獨立學習**(INV-3)。"""
-    raise NotImplementedError("INV-3 擴散矩陣")
+    return _gle.diffusion_matrix(gle, kT)
 
 
 def stationary_covariance(gle: GLEParams, kT: float) -> Array:
@@ -277,7 +283,7 @@ def stationary_covariance(gle: GLEParams, kT: float) -> Array:
     實作應**解方程**而非硬寫 `kT·I`:硬寫會讓 `Σ` 被誤獨立學習時(INV-3 的
     唯一逃逸口)靜默通過,而解方程會在同一處露出不一致。
     """
-    raise NotImplementedError("§5.3 定態協方差")
+    return _gle.stationary_covariance(gle, kT)
 
 
 def sample_s(key: Array, gle: GLEParams, cg: CGParams, shape) -> Array:
@@ -287,4 +293,4 @@ def sample_s(key: Array, gle: GLEParams, cg: CGParams, shape) -> Array:
     任何協方差自檢都會看到偏離 —— 而「實測協方差偏離」同時也是耦合項實作錯誤的
     症狀,兩者無法區分,且恰好落在「無自暴露形式」那一類。
     """
-    raise NotImplementedError("§10 T0 前置條件")
+    return _gle.sample_s(key, gle, cg, shape)

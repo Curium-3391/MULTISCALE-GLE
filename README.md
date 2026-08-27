@@ -4,7 +4,8 @@
 
 - **[`CLAUDE.md`](./CLAUDE.md)** —— 八條不可協商約束(INV)。動手改任何東西之前先讀。
 - **[`MULTISCALE_GLE_SPEC.md`](./MULTISCALE_GLE_SPEC.md)** —— 架構 SPEC。
-- `src/mgle/api.py` —— 實作契約。**目前只有接口,尚無實作。**
+- `src/mgle/api.py` —— 實作契約(整份契約的可讀索引,函式體一律一行)。
+- `src/mgle/gle.py` —— **T0 已實作**:INV-3 的結構性參數化與定態統計。
 - `tests/` —— 驗收測試。**已完成 calibration / T0 / T1 / T2 三層。**
 
 ## 目前的狀態:測試先行
@@ -28,7 +29,7 @@ uv venv .venv && uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/python -m pytest tests -m "not slow"   # 跳過長軌跡
 ```
 
-現況:calibration 層 6 項全綠,T0/T1/T2 因 `NotImplementedError` 全紅 —— 這是預期的。
+現況:calibration 6 綠、**T0 5 綠**;T1/T2 因 `NotImplementedError` 全紅 —— 這是預期的。
 
 ## 層序門禁(INV-6 的機械化)
 
@@ -52,8 +53,14 @@ CALIBRATION → T0 → T1 → T2 → T3 → T4 → T5
 | 層 | 需要的 api 函數 |
 |---|---|
 | T0 | `gle_drift_matrix`、`gle_diffusion_matrix`、`stationary_covariance`、`sample_s` |
-| T1 | `assignment_weights`(僅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` |
-| T2 | `assignment_weights` 的 Sinkhorn + 隱式微分路徑(§4.1–§4.3) |
+| T1 | `assignment_weights`(僅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` | 待做 |
+| T2 | `assignment_weights` 的 Sinkhorn + 隱式微分路徑(§4.1–§4.3) | 待做 |
+
+> **T1 有個不明顯的相依**:它表面上只測保守力層,但共用的 `run_trajectory` 會呼叫
+> `baoab_step`,而 `test_qp_is_independent_of_s_and_noise_at_g_zero` 要真的積分。
+> 所以 T1 就需要一個**能跑**的 O 步(`expm` + `Σ_Δ`),即使 `g=0` 時它對 `(q,p)`
+> 必須是恆等映射。O 步的**正確性**(`Σ_Δ` 補對沒有)要到 T3 才被測到 —— 這是這套
+> 層序裡少數幾個 bug 可以藏到後面的位置。
 
 ## 測試反饋回 spec 的部分(均已回寫)
 
