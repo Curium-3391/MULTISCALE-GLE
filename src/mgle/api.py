@@ -41,6 +41,7 @@ __all__ = [
     "SinkhornAssignment",
     "Model",
     "assignment_weights",
+    "assignment_fixed_point_residual",
     "cell_mass",
     "cell_coordinate",
     "occupancy_gate",
@@ -149,8 +150,23 @@ class SinkhornAssignment:
     §12.1 已判明:只要它在 `w` 的計算圖上游,就同受 INV-2 管轄,鏈上任一環 detach
     即破壞保守性。
 
-    邊際:`a = 1/N · 1_N`,`b = 1/M_max · 1_{M_max}`;返回的 `w = N · π`,
-    故行和為 1(§2.2 的 `Σ_I w_iI = 1`)。
+    **邊際:行硬約束 + 列 KL 軟錨定**(不平衡 OT)。行和 `Σ_I w_iI = 1`(§2.2)由
+    row-softmax 閉式滿足;列和以強度 `tau_kl` 的 KL 軟錨向 `b`,**不被釘死**。
+
+    平衡 OT(硬列邊際)會使 `m_I ≡ b_I`、`∂m/∂q ≡ 0`,佔據度閘門 `h(m_I)` 退化成
+    常數乘子,INV-8 整套機制空轉。
+
+    `tau_kl`:**能量單位**的列 KL 權重。加在 logits 上的對偶尺度是 `τ_KL/ε`,
+    只是內部量 —— 以 logit 單位對外暴露會使 `τ_KL` 與 `ε` 不是獨立旋鈕,改 `ε`
+    會靜默平移窗口(見 `mgle.assign`)。`τ_KL → ∞` 退回平衡 OT;`τ_KL = 0` 是
+    **一等模式**(分支 1:閉式 row softmax,無不動點,§4.3 無對象),不是 debug 旗標。
+    數值窗口未定,見 §4.6。
+
+    `b`:列錨點,(M_max,),單位與 `m_I` 相同(質量,非機率)。**其形式是尚未決議的
+    架構選擇** —— 均勻 `b` 會把質量主動灌進空槽,破壞 `k ≥ 2` 論證所依賴的
+    「空槽停在 `m ≈ 0`」前提。見 §4.6。
+
+    `delta_fp`:不動點殘差的硬錯誤門檻。未收斂的解沒有自曝形式,見 `mgle.assign`。
 
     梯度:**隱式微分,不 unroll**(§4.3)。理由有二,缺一不可 —— 數值穩定性,
     以及反傳顯存與迭代步數解耦。
@@ -158,8 +174,11 @@ class SinkhornAssignment:
 
     cost_fn: Callable[[Array], Array]
     epsilon: float
+    tau_kl: float
+    b: Array
     max_iter: int = 1000
     tol: float = 1e-12
+    delta_fp: float = 1e-8
     is_dynamic: bool = True
 
 
@@ -184,6 +203,15 @@ class Model:
 
 
 # ---------------------------------------------------------------- 派生量
+
+
+def assignment_fixed_point_residual(assignment, q: Array) -> Array:
+    """不平衡 Sinkhorn 的不動點殘差 `‖α + τ_b·(log m - log b)‖_∞`。
+
+    未收斂的列更新沒有自曝形式:它看起來只是一個比較軟的錨點,前向 `w` 正常,
+    只有梯度悄悄變成別的分支的。故此量必須可取用並被斷言。
+    """
+    return _assign.fixed_point_residual(assignment, q)
 
 
 def assignment_weights(assignment, q: Array) -> Array:

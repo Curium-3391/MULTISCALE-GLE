@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import jax
@@ -28,6 +29,10 @@ __all__ = [
     "build_toy_system",
     "make_frozen_model",
     "make_dynamic_model",
+    "make_t2b_model",
+    "make_abandoned_anchor_cost",
+    "occupancy_force_terms",
+    "transition_band",
     "initial_state",
     "run_trajectory",
     "Trajectory",
@@ -188,13 +193,71 @@ def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:
 
 
 def make_dynamic_model(sys: ToySystem, *, g: float = 0.0, epsilon: float = 0.5,
-                       max_iter: int = 1000, tol: float = 1e-12) -> api.Model:
-    """T2:動態模式。`epsilon` 固定不退火(§4.1)。"""
+                       tau_kl: float = 0.5, b=None,
+                       max_iter: int = 4000, tol: float = 1e-12) -> api.Model:
+    """T2:動態模式。`epsilon` 固定不退火(§4.1),列邊際走 KL 軟錨定。
+
+    `tau_kl = 0.5`(能量單位)與均勻 `b = N/M_max` 都是**佔位值,不是預設建議**:
+    窗口是 §4.6 的 [TBD]。`tau_kl = 0.0` 走分支 1(閉式 row softmax)。
+    """
+    n = sys.q0.shape[0]
+    if b is None:
+        b = jnp.full((sys.cg.M_max,), n / sys.cg.M_max)
     return api.Model(masses=sys.masses, v_fine=sys.v_fine, v_eff=sys.v_eff,
                      assignment=api.SinkhornAssignment(cost_fn=sys.cost_fn,
-                                                       epsilon=epsilon,
+                                                       epsilon=epsilon, tau_kl=tau_kl,
+                                                       b=jnp.asarray(b),
                                                        max_iter=max_iter, tol=tol),
                      cg=sys.cg, gle=sys.gle, g=g)
+
+
+# T2b 用的錨點布局:五個貼著粒子雲,第六個推到雲外距離 `distance` 處。
+# 這是讓單元穿過 `m_c` 的最乾淨方式 —— 幾何上被拋棄的 slot,不需要動 `b`。
+# 補丁附的玩具腳本改的是列錨 `b` 本身,那等於外部宣告哪些 slot 是空的
+# (§2.1 明令不得的離散判斷),而且它的活躍 slot 從未真正穿過 `m_c`。
+T2B_BASE_ANCHORS = np.array([[0.9, 0.0, 0.0], [-0.9, 0.0, 0.0],
+                             [0.0, 0.9, 0.0], [0.0, -0.9, 0.0],
+                             [0.0, 0.0, 0.9]])
+
+
+def make_abandoned_anchor_cost(distance: float):
+    """把最後一個錨點推到粒子雲外 `distance` 處的 cost。其餘錨點不動。"""
+    d = np.vstack([T2B_BASE_ANCHORS, [[0.0, 0.0, float(distance)]]])
+    return make_relative_cost(jnp.asarray(d))
+
+
+def make_t2b_model(sys: ToySystem, distance: float, **kw) -> api.Model:
+    """T2b:與 `make_dynamic_model` 同參數,只換掉 cost 的錨點布局。"""
+    model = make_dynamic_model(sys, **kw)
+    return dataclasses.replace(
+        model, assignment=dataclasses.replace(model.assignment,
+                                              cost_fn=make_abandoned_anchor_cost(distance)))
+
+
+def occupancy_force_terms(model: api.Model, q):
+    """把 `∂U/∂q` 拆成 `F^(A)` 那一項與質心項(補丁 P1)。
+
+        ∂U/∂q_j = Σ_I h'(m_I)·V_I·∂m_I/∂q_j  +  [質心項]
+
+    `h'` 用 `jax.grad` 對**實作的** `occupancy_gate` 求,不在測試側另寫一份解析式
+    —— 否則兩邊同時寫錯會一起通過。
+    """
+    w = api.assignment_weights(model.assignment, q)
+    m = api.cell_mass(w)
+    Q = api.cell_coordinate(w, q, model.cg)
+    V = model.v_eff(Q)
+    h_prime = jax.vmap(jax.grad(lambda mi: api.occupancy_gate(mi, model.cg.m_c)))(m)
+    jac = jax.jacfwd(lambda x: api.cell_mass(api.assignment_weights(model.assignment, x)))(q)
+    coeff = h_prime * V
+    A = jnp.einsum("I,Ijk->jk", coeff, jac)
+    grad_u = jax.grad(lambda x: model.v_fine(x) + api.coarse_potential(x, model))(q)
+    return {"m": m, "V": V, "h_prime": h_prime, "coeff": coeff,
+            "A": A, "centroid": grad_u - A, "jac": jac}
+
+
+def transition_band(cg) -> tuple[float, float]:
+    """`h(m) = δ_c` 到 `m_c` 的過渡帶。`h = tanh²(m/m_c)` ⟹ 下界 `m_c·atanh(√δ_c)`。"""
+    return float(cg.m_c * np.arctanh(np.sqrt(cg.delta_c))), float(cg.m_c)
 
 
 def initial_state(sys: ToySystem, key) -> api.State:
@@ -210,6 +273,7 @@ class Trajectory:
     t: np.ndarray          # (n_rec,)
     energy: np.ndarray     # (n_rec,)
     momentum: np.ndarray   # (n_rec, dim)
+    masses: np.ndarray     # (n_rec, M_max) 單元質量,T2b 的穿越統計要用
     final: api.State
 
 
@@ -224,20 +288,24 @@ def run_trajectory(model: api.Model, state: api.State, dt: float, n_steps: int,
         st, k = carry
         k, sub = jax.random.split(k)
         st = api.baoab_step(st, model, dt, sub)
-        return (st, k), (api.total_energy(st, model), api.total_momentum(st))
+        m = api.cell_mass(api.assignment_weights(model.assignment, st.q))
+        return (st, k), (api.total_energy(st, model), api.total_momentum(st), m)
 
-    (final, _), (energies, momenta) = jax.lax.scan(
+    (final, _), (energies, momenta, masses) = jax.lax.scan(
         one_step, (state, key), None, length=n_steps
     )
     e0 = api.total_energy(state, model)
     p0 = api.total_momentum(state)
+    m0 = api.cell_mass(api.assignment_weights(model.assignment, state.q))
     energies = jnp.concatenate([e0[None], energies])
     momenta = jnp.concatenate([p0[None], momenta])
+    masses = jnp.concatenate([m0[None], masses])
 
     idx = np.arange(0, n_steps + 1, stride)
     return Trajectory(
         t=idx * dt,
         energy=np.asarray(energies)[idx],
         momentum=np.asarray(momenta)[idx],
+        masses=np.asarray(masses)[idx],
         final=final,
     )
