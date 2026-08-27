@@ -185,51 +185,74 @@ def _model_with_eps(toy, scale: float):
     return dataclasses.replace(systems.make_dynamic_model(toy, g=0.0), cg=cg)
 
 
-def test_residual_total_force_is_exactly_the_eps_reg_breaking(toy, state0):
-    """殘餘總力在 `ε_reg → 0` 時消失,且對 `ε_reg` 嚴格線性。
+def test_balanced_marginals_pin_every_cell_mass(toy, model):
+    """`m_I ≡ N/M_max`,與構型無關。
 
-    判據與 T1 同一條(理由見 `test_t1_frozen_w.py` 裡的推導:顯著性檢定沒有尺度,
-    而 `ε_reg` 破缺的期望值真的不是零,於是 `z` 隨 `√T` 成長,測到的是軌跡長度)。
+    **這條不是在慶祝一個好性質,是把一個尚未決議的架構事實釘住。**
 
-    但**在 T2 這條更強**:動態模式下總力還多一條 `(∂w/∂q)ᵀ ∂V/∂w` 的貢獻。
-    `ε_reg = 0` 時 `U(q+c) = U(q)` 逐字成立(cost 只依賴相對位置 ⟹ `w` 平移不變;
-    `V_eff` 只依賴相對位置 ⟹ 粗粒層平移不變),故由 Noether,**兩條路徑的總力
-    必須各自相消到機器精度**。隱式微分若把 `∂w/∂q` 算錯一個常數因子,前向的 `w`
-    完全正常、能量守恆測試也未必抓得到,但這裡的相消會壞掉。
+    §4.1 說分配算子是熵正則 OT(Sinkhorn),§2.2 只釘了行邊際 `Σ_I w_iI = 1`;
+    第二邊際 spec 從未指定。本測試取最直白的讀法 —— 平衡 OT,`b = 1/M_max · 1`
+    —— 於是列和被釘死,**所有單元質量恆等於 `N/M_max`,不隨 `q` 變化**。
+
+    後果是 INV-8 的佔據度機制整個落空:`h(m_I)` 是常數,`√(g·h)` 退化成 `√g` 乘一個
+    數,`h(m_I) < δ_c` 的跳過永遠不觸發,`M_max` 也永遠沒有空 slot 可言。
+    §2.1 那段論證證明了 `m_I` **連續**(`ε > 0` ⟹ 計劃稠密 ⟹ 沒有精確的零),
+    然後當成 `m_I` **會變**在用 —— 連續不蘊含會變。
+
+    要讓 `m_I` 真的浮動,分配算子必須是**半鬆弛或不平衡** OT(第二邊際自由或帶
+    KL 懲罰),那不在目前的 `SinkhornAssignment` 契約裡。選項與取捨見 README 的
+    「待決:OT 的第二邊際」。
+
+    此測試在架構改成不平衡 OT 的那天會紅 —— 那正是它的用途:逼一次回頭檢視,
+    而不是讓 INV-8 靜靜地繼續是死碼。
     """
-    F0 = api.forces(state0, _model_with_eps(toy, 0.0))
-    residual0 = float(jnp.linalg.norm(jnp.sum(F0, axis=0)))
-    scale0 = float(jnp.linalg.norm(F0))
-    assert residual0 / scale0 < 1e-13, (
-        f"ε_reg=0 時殘餘總力仍有 {residual0:.3e}(力的量級 {scale0:.3e})—— "
-        "平移不變性在某處被破壞,首先查 cost 是否只依賴相對位置、"
-        "以及 ∂w/∂q 那條路徑"
-    )
+    n = toy.q0.shape[0]
+    w = api.assignment_weights(model.assignment, toy.q0)
+    m = api.cell_mass(w)
+    expected = n / toy.cg.M_max
+    assert float(jnp.max(jnp.abs(m - expected))) < 1e-9, m
 
-    ratios = []
-    for s in EPS_SCAN:
-        model = _model_with_eps(toy, s)
-        F = api.forces(state0, model)
-        ratios.append(float(jnp.linalg.norm(jnp.sum(F, axis=0))) / model.cg.eps_reg)
-    ratios = np.array(ratios)
-    spread = float(np.ptp(ratios) / ratios.mean())
-    assert spread < 0.05, f"|ΣF|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
+    q_shifted = toy.q0 + 0.5 * jax.random.normal(jax.random.key(9), toy.q0.shape)
+    m2 = api.cell_mass(api.assignment_weights(model.assignment, q_shifted))
+    assert float(jnp.max(jnp.abs(m2 - expected))) < 1e-9, m2
+
+
+@pytest.mark.parametrize("eps_scale", [4.0, 1.0, 0.0])
+def test_total_momentum_is_exactly_conserved(toy, state0, eps_scale):
+    """動態模式下殘餘總力是機器精度,**與 `ε_reg` 無關**。
+
+    比 T1 的判據強,而且強的理由是結構性的:平衡 OT 使所有 `m_I` 相等,故平移下
+    `Q_I → Q_I + c·m_I/(m_I+ε_reg)` 的偏差對每個單元是**同一個常數**,相對座標
+    `Q_I - Q_J` 完全不變。`V_eff` 只依賴相對位置(§2.2)⟹ 粗粒層逐字平移不變
+    ⟹ `Σ_i F_i = 0`,`ε_reg` 根本不進來。
+
+    §2.2 那條 `O(ε_reg/m_c)` 的破缺是對**一般** `m_I` 推的;在平衡 OT 下它恰好為零。
+    T1 的凍結 `w` 沒有這個保護(隨機 softmax,`m_I` 離散度 17%),所以那裡才看得到
+    線性於 `ε_reg` 的殘餘。
+
+    這條同時是 `∂w/∂q` 那條路徑的嚴格檢查:總力為零要求隱式微分算出的
+    `(∂w/∂q)ᵀ ∂V/∂w` 也精確相消。若隱式微分少了 `(I - ∂T/∂z)^{-1}` 這個因子
+    (「收斂後多走一步」那個近似),前向的 `w` 一模一樣,但這裡的相消會壞掉。
+    """
+    model = _model_with_eps(toy, eps_scale)
+    F = api.forces(state0, model)
+    residual = float(jnp.linalg.norm(jnp.sum(F, axis=0)))
+    scale = float(jnp.linalg.norm(F))
+    assert residual / scale < 1e-13, (
+        f"ε_reg={model.cg.eps_reg:.4g} 時殘餘總力 {residual:.3e}(力的量級 {scale:.3e})"
+        " —— 平移不變性被破壞。依序查:cost 是否只依賴相對位置、"
+        "V_eff 是否只依賴相對位置、隱式微分是否漏了 (I - ∂T/∂z)^{-1}"
+    )
 
 
 @pytest.mark.slow
-def test_momentum_drift_scales_linearly_with_eps_reg(toy, state0, key):
-    """軌跡層的同一條歸因。"""
+def test_total_momentum_stays_conserved_along_trajectory(toy, model, state0, key):
+    """軌跡層的同一條:動量沿軌跡不漂,力層的精確相消不被積分器破壞。"""
     n = int(round(40.0 / DT_LONG))
-    ratios = []
-    for s in EPS_SCAN:
-        model = _model_with_eps(toy, s)
-        traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
-        slope = np.array([stats.hac_slope(traj.t, traj.momentum[:, a]).slope
-                          for a in range(traj.momentum.shape[1])])
-        ratios.append(float(np.linalg.norm(slope)) / model.cg.eps_reg)
-    ratios = np.array(ratios)
-    spread = float(np.ptp(ratios) / ratios.mean())
-    assert spread < 0.10, f"|斜率|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
+    traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
+    scale = float(jnp.linalg.norm(state0.p))
+    excursion = float(np.max(np.abs(traj.momentum - traj.momentum[0])))
+    assert excursion / scale < 1e-12, f"動量漂移 {excursion:.3e}(動量量級 {scale:.3e})"
 
 
 # ---------------------------------------------------------------- 陰性對照
@@ -275,13 +298,26 @@ def test_detached_w_produces_detectable_drift(toy, model, state0):
     fit_good = stats.hac_slope(t_good, H_good)
     frac_bad = stats.drift_fraction(fit_bad, t_bad, toy.energy_scale)
     frac_good = stats.drift_fraction(fit_good, t_good, toy.energy_scale)
+    amp_bad = stats.oscillation_amplitude(H_bad)
+    amp_good = stats.oscillation_amplitude(H_good)
 
     assert frac_good < DRIFT_TOL, (
         f"正確力也在漂({frac_good:.3g},{fit_good})—— 實作本身就漏了 ∂w/∂q,"
         "這條對照失去比較基準"
     )
-    assert fit_bad.significant, f"detach 掉 w 之後仍測不出漂移:{fit_bad}"
+    # 判據刻意用量級而非顯著性。實測 z:正確力 2.07,detach 2.52 —— `z` 在這裡
+    # 幾乎沒有分辨力,而 drift_fraction 差 3500 倍。理由同動量那條:顯著性是
+    # 篩檢統計量,值隨軌跡長度與自相關長度浮動,沒有尺度;而這條對照要問的是
+    # 「T2 那兩個能量測試會不會抓到」,那就必須用它們自己的判據來問。
+    assert frac_bad > 100.0 * DRIFT_TOL, (
+        f"detach 掉 w 之後累積漂移只有 {frac_bad:.3g},未明顯超過 T2 的容差 "
+        f"{DRIFT_TOL:.3g} —— test_no_secular_energy_drift 抓不到這個違規,"
+        "本體系對 INV-2 不夠敏感,T2 的綠不可信"
+    )
     assert frac_bad > 100.0 * max(frac_good, 1e-12), (
-        f"detach 的漂移 {frac_bad:.3g} 沒有明顯高於正確力的 {frac_good:.3g} —— "
-        "本體系對 INV-2 的違規不夠敏感,T2 的綠不可信"
+        f"detach 的漂移 {frac_bad:.3g} 沒有明顯高於正確力的 {frac_good:.3g}"
+    )
+    assert amp_bad > 10.0 * amp_good, (
+        f"能量振幅 detach={amp_bad:.3g} vs 正確={amp_good:.3g} —— "
+        "test_energy_error_is_second_order_in_dt 那條也抓不到,兩個能量測試同時失去分辨力"
     )

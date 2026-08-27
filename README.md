@@ -6,8 +6,8 @@
 - **[`MULTISCALE_GLE_SPEC.md`](./MULTISCALE_GLE_SPEC.md)** —— 架構 SPEC。
 - `src/mgle/api.py` —— 實作契約(整份契約的可讀索引,函式體一律一行)。
 - `src/mgle/gle.py` —— **T0**:INV-3 的結構性參數化與定態統計。
-- `src/mgle/assign.py`、`coarse.py`、`integrator.py` —— **T1**:軟分配(固定模式)、
-  粗粒派生量與力、BAOAB。
+- `src/mgle/assign.py`、`coarse.py`、`integrator.py` —— **T1/T2**:軟分配(固定模式
+  + Sinkhorn 隱式微分)、粗粒派生量與力、BAOAB。
 - `tests/` —— 驗收測試。**已完成 calibration / T0 / T1 / T2 三層。**
 
 ## 目前的狀態:測試先行
@@ -27,11 +27,18 @@ T2 於是退化成自洽性檢查,測不出任何 detach。契約(`src/mgle/api.
 
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python -e ".[test]"
-.venv/bin/python -m pytest tests            # 全部
-.venv/bin/python -m pytest tests -m "not slow"   # 跳過長軌跡
+.venv/bin/python -m pytest tests                 # 全部,約 2 分 10 秒
+.venv/bin/python -m pytest tests -m "not slow"   # 跳過長軌跡,約 20 秒
 ```
 
-現況:calibration 6 綠、**T0 5 綠**、**T1 11 綠**;T2 14 紅(`NotImplementedError`)—— 這是預期的。
+長軌跡的時間幾乎全花在 T2:隱式微分每次求力都要具現化一個 `(N+M)²` 的 Jacobian
+並做一次 `pinv`,而 BAOAB 每步求兩次力、長軌跡 40000 步。這是隱式微分換取
+「反傳顯存與迭代步數解耦」(§4.3)的代價,不是可疑的效能問題。真要壓,
+方向是固定規範(令 `g[-1] = 0`)把奇異的線性系統降成非奇異方陣,以 `solve` 取代
+`pinv` 的 SVD —— 但那要先有 T2 綠燈,且改完必須重跑
+`test_plan_jacobian_matches_finite_difference`。
+
+現況:calibration 6 綠、T0 5 綠、T1 11 綠、**T2 17 綠**。T3–T5 尚未開始。
 
 ## 層序門禁(INV-6 的機械化)
 
@@ -56,7 +63,7 @@ CALIBRATION → T0 → T1 → T2 → T3 → T4 → T5
 |---|---|
 | T0 | `gle_drift_matrix`、`gle_diffusion_matrix`、`stationary_covariance`、`sample_s` |
 | T1 | `assignment_weights`(僅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` | ✅ `assign/coarse/integrator.py` |
-| T2 | `assignment_weights` 的 Sinkhorn + 隱式微分路徑(§4.1–§4.3) | 待做 |
+| T2 | `assignment_weights` 的 Sinkhorn + 隱式微分路徑(§4.1–§4.3) | ✅ `assign.py` |
 
 > **T1 的一個不明顯相依**:它表面上只測保守力層,但共用的 `run_trajectory` 會呼叫
 > `baoab_step`,而 `test_qp_is_independent_of_s_and_noise_at_g_zero` 要真的積分。
@@ -106,7 +113,53 @@ spec 自己其實兩邊都寫了:§10 T5 明說方向與構型相關的靜態破
 
 六個數量級上嚴格線性,`ε_reg → 0` 時降到機器精度。
 
+**同一個問題出現第三次**:T2 的陰性對照(刻意 `stop_gradient` 掉 `w`)實測
+`z` 為 2.52,而**正確力的 `z` 是 2.07** —— 顯著性統計量在這裡幾乎沒有分辨力;
+同一組軌跡的 `drift_fraction` 則差 3528 倍(1.21e-2 vs 3.42e-6)。
+凡是判據要回答「這個違規會不會被抓到」,就必須用量級,不能用顯著性。
+
 **測試改用歸因判據**:漂移必須完全由 `ε_reg` 解釋 —— `ε_reg = 0` 時殘餘總力為機器
 精度,且 `|ΣF| ∝ ε_reg`。一個「持續注入型 bug」(力層不對稱、`w` 縮並寫錯、積分器
 動量洩漏)不會隨 `ε_reg → 0` 一起消失,這才是 §10 T5 真正想分辨的那件事。
 推導寫在 `tests/test_t1_frozen_w.py::test_residual_total_force_is_exactly_the_eps_reg_breaking`。
+
+
+## 待決:OT 的第二邊際(擋住 INV-8 是否為死碼)
+
+§4.1 說分配算子是熵正則 OT(Sinkhorn),§2.2 只釘了行邊際 `Σ_I w_iI = 1`。
+**第二邊際 spec 從未指定**,而這個選擇決定 INV-8 整套機制是不是死碼。
+
+目前實作取最直白的讀法:平衡 OT,`b = 1/M_max · 1`。實測後果:
+
+```
+凍結 w(測試自備的隨機 softmax):m_I = [4.21 3.78 4.08 3.63 3.98 4.32]  離散度 17%
+動態 w(平衡 OT)             :m_I = [4.  4.  4.  4.  4.  4. ]  離散度 2e-12
+                              大幅擾動構型後仍然是 [4. 4. 4. 4. 4. 4.]
+```
+
+列和被釘死 ⟹ **所有 `m_I` 恆等於 `N/M_max`,不隨 `q` 變化**。於是:
+
+- `h(m_I)` 是常數,`√(g·h)` 退化成 `√g` 乘一個數 —— INV-8 的平滑佔據度機制無事可做;
+- `h(m_I) < δ_c` 的跳過永遠不觸發,`M_max` 永遠沒有空 slot,§2.1 的 `α ≈ 2` 拆分暫態
+  餘量也沒有對象;
+- §2.2 的 `O(ε_reg/m_c)` 平移破缺**恰好為零**(偏差 `c·m_I/(m_I+ε_reg)` 對每個單元
+  是同一個常數,相對座標完全不變),故 §9.1 的動量診斷與 §11-5 在動態模式下無事可診。
+
+§2.1 那段論證證明的是 `m_I` **連續**(`ε > 0` ⟹ 計劃稠密 ⟹ 沒有精確的零),
+然後當成 `m_I` **會變**在用。連續不蘊含會變。
+
+三個選項:
+
+| 第二邊際 | `m_I` | INV-8 | §4.3 隱式微分 |
+|---|---|---|---|
+| 平衡(目前)`b = 1/M_max·1` | 恆為 `N/M_max` | 死碼 | 需要 |
+| 完全自由 | 浮動 | 有意義 | **不需要** —— 解退化成逐粒子 softmax,有閉式解 |
+| 不平衡(列邊際帶 KL 懲罰) | 浮動,懲罰權重控制幅度 | 有意義 | 需要 |
+
+**只有第三個選項能讓 spec 自洽**:INV-8 有事可做,而 §4.3 與 §13.1 引用的隱式
+Sinkhorn 微分文獻也仍然用得上。它不在目前的 `SinkhornAssignment` 契約裡
+(需要一個鬆弛權重參數),屬架構決定,未擅自更動。
+
+`tests/test_t2_dynamic_w.py::test_balanced_marginals_pin_every_cell_mass` 把這個事實
+釘成斷言 —— 架構改成不平衡 OT 的那天它會紅,那正是它的用途:逼一次回頭檢視,
+而不是讓 INV-8 靜靜地繼續是死碼。
