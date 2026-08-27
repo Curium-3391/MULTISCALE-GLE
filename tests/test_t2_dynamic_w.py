@@ -20,7 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mgle import api
+from mgle import api, assign
 from testkit import reference, stats, systems
 
 pytestmark = pytest.mark.t2
@@ -52,12 +52,98 @@ def long_run(toy, model, state0, key):
 # ---------------------------------------------------------------- 傳輸計劃
 
 def test_plan_marginals(toy, model):
-    """行和為 1(§2.2);列和為 `N/M_max`,即 `w = N·π` 下的第二個邊際。"""
-    N = toy.q0.shape[0]
+    """行和精確為 1;列和**不**被釘死,只被 KL 軟錨向 `b`。
+
+    行和由 row-softmax 閉式滿足,不是事後除法 —— 事後除法會讓 `H` 在支撐重建時
+    因歸一化因子跳變(§4.4)。
+
+    列和的斷言方向與平衡 OT **相反**:要求 `m` 明顯偏離 `b`。列被釘死正是本輪要修
+    的缺陷(`m_I ≡ b_I` ⟹ `∂m/∂q ≡ 0` ⟹ 佔據度閘門空轉)。
+    """
+    n = toy.q0.shape[0]
     w = api.assignment_weights(model.assignment, toy.q0)
-    assert w.shape == (N, toy.cg.M_max)
-    assert float(jnp.max(jnp.abs(jnp.sum(w, axis=1) - 1.0))) < 1e-9
-    assert float(jnp.max(jnp.abs(jnp.sum(w, axis=0) - N / toy.cg.M_max))) < 1e-6
+    assert w.shape == (n, toy.cg.M_max)
+    assert float(jnp.max(jnp.abs(jnp.sum(w, axis=1) - 1.0))) < 1e-12
+
+    m = api.cell_mass(w)
+    b = model.assignment.b
+    deviation = float(jnp.max(jnp.abs(m - b) / b))
+    assert deviation > 0.1, (
+        f"列和只偏離錨點 {deviation:.3e} —— 幾乎被釘死,等於退回平衡 OT。"
+        f"查 τ_b={model.assignment.tau_b} 是否過大,或列更新是否寫成 α ← α - θ log(m/b)"
+    )
+
+
+def test_row_sum_identity_and_gauge_identity(toy, model):
+    """`Σ_I m_I = N` 與 `Σ_I ∂m_I/∂q_j = 0`(逐 `j`)。
+
+    後者是前者對 `q` 微分的直接結果,但值得單獨釘:它是 `F^(A)` 那項力的尺度為
+    `spread_I(h'_I V_I)` 而非 `|h'V|` 的**前提**。前提沒了,`V_eff → V_eff + V_0`
+    的常數移位會回到力裡,量級退回 `O(V_eff/m_c)`。
+
+    前提會壞掉的具體途徑是支撐截斷(§4.4):截斷後行和變成 `1 - O(N_trunc·δ_w)`,
+    缺額隨 `q` 變,規範自由度消失。本實作目前不做截斷,故此測試現在是恆真的 ——
+    保留它,是為了截斷上線那天它會第一個紅。
+    """
+    n = toy.q0.shape[0]
+    m = api.cell_mass(api.assignment_weights(model.assignment, toy.q0))
+    assert abs(float(jnp.sum(m)) - n) < 1e-10
+
+    jac = jax.jacfwd(lambda x: api.cell_mass(api.assignment_weights(model.assignment, x))
+                     )(toy.q0)                      # (M, N, dim)
+    gauge = jnp.sum(jac, axis=0)                     # Σ_I ∂m_I/∂q_j
+    scale = float(jnp.max(jnp.abs(jac)))
+    assert float(jnp.max(jnp.abs(gauge))) / scale < 1e-12, (
+        f"Σ_I ∂m_I/∂q ≠ 0(相對 {float(jnp.max(jnp.abs(gauge)))/scale:.3e})—— "
+        "行和不再對所有 q 精確為 1,F^(A) 的 spread 尺度論證失效"
+    )
+
+
+@pytest.mark.parametrize("case", ["reference", "piled", "perturbed"])
+def test_fixed_point_residual_is_below_threshold(toy, model, case):
+    """**顯式**斷言 `‖α + τ_b·(log m - log b)‖_∞ ≤ δ_fp`。
+
+    這是主要守衛。實作裡另有一道 NaN 毒化,但那只能當第二道:NaN 會被下游的
+    `where`、`nan_to_num` 吞掉,而「沒拋例外」的測試對 NaN 是綠的。
+
+    未收斂的列更新沒有自曝形式 —— 前向 `w` 正常、行和正常、能量帳正常,它看起來
+    只是一個比較軟的錨點,而梯度已經是別的分支的。
+    """
+    q = {"reference": toy.q0,
+         "piled": jnp.zeros_like(toy.q0),
+         "perturbed": toy.q0 + 0.5 * jax.random.normal(jax.random.key(9), toy.q0.shape),
+         }[case]
+    resid = float(api.assignment_fixed_point_residual(model.assignment, q))
+    assert resid <= model.assignment.delta_fp, f"{case}: 殘差 {resid:.3e}"
+
+
+def test_wrong_column_update_is_caught_by_the_residual(toy, model):
+    """**陰性對照**:錯誤的列更新 `α ← α - θ·log(m/b)` 必須被殘差抓到。
+
+    該式的不動點是 `m = b` —— 那是平衡 OT,亦即本輪要修的缺陷本身,而 `τ_b` 被降級
+    成阻尼係數。它收斂得又快又乾淨,前向 `w` 完全正常。少了這條對照,
+    上面那個殘差斷言可能只是在量「有沒有收斂」,而不是在量「收斂到哪個分支」。
+
+    殘差公式在此**由測試獨立寫出**,不從實作 import —— 否則兩邊同時寫錯會一起通過。
+    """
+    a = model.assignment
+    cost = a.cost_fn(toy.q0)
+    log_b = jnp.log(a.b)
+    theta = min(0.5, a.epsilon / (a.epsilon + a.tau_b))
+
+    alpha = jnp.zeros(cost.shape[1], cost.dtype)
+    for _ in range(4000):                                    # 錯誤更新
+        alpha = alpha - theta * (assign.log_cell_mass(cost, a.epsilon, alpha) - log_b)
+
+    m_wrong = jnp.exp(assign.log_cell_mass(cost, a.epsilon, alpha))
+    assert float(jnp.max(jnp.abs(m_wrong - a.b) / a.b)) < 1e-6, (
+        "錯誤更新竟然沒有收斂到 m = b,這條對照的前提不成立"
+    )
+    resid = float(jnp.max(jnp.abs(alpha + a.tau_b * (jnp.log(m_wrong) - log_b))))
+    assert resid > a.delta_fp * 1e3, (
+        f"錯誤更新的殘差只有 {resid:.3e},未明顯超過 δ_fp={a.delta_fp:g} —— "
+        "殘差斷言分辨不出分支,失去意義"
+    )
 
 
 def test_plan_is_structurally_dense(toy, model):
@@ -217,42 +303,64 @@ def test_balanced_marginals_pin_every_cell_mass(toy, model):
     assert float(jnp.max(jnp.abs(m2 - expected))) < 1e-9, m2
 
 
-@pytest.mark.parametrize("eps_scale", [4.0, 1.0, 0.0])
-def test_total_momentum_is_exactly_conserved(toy, state0, eps_scale):
-    """動態模式下殘餘總力是機器精度,**與 `ε_reg` 無關**。
+def test_momentum_breaking_appears_and_scales_with_eps_reg(toy, state0):
+    """`ε_reg` 的平移破缺**首次成為可觀測量**,並在此驗它的量級。
 
-    比 T1 的判據強,而且強的理由是結構性的:平衡 OT 使所有 `m_I` 相等,故平移下
-    `Q_I → Q_I + c·m_I/(m_I+ε_reg)` 的偏差對每個單元是**同一個常數**,相對座標
-    `Q_I - Q_J` 完全不變。`V_eff` 只依賴相對位置(§2.2)⟹ 粗粒層逐字平移不變
-    ⟹ `Σ_i F_i = 0`,`ε_reg` 根本不進來。
+    **這條測試是反轉來的,不是更新。** 它先前斷言的是「動量在任何 `ε_reg` 下都精確
+    守恆」—— 那不是好性質,是**遮蔽**:平衡 OT 使所有 `m_I` 相等,於是
+    `Q_I → Q_I + c·m_I/(m_I+ε_reg)` 對每個 `I` 移動同一個量,只依賴相對位置的
+    `V_eff` 精確不變,`O(ε_reg/m_c)` 的破缺根本不出現。同理 §9.1 的動量漂移診斷與
+    T5 的斜率判據,在列邊際修正之前全是恆真的。
 
-    §2.2 那條 `O(ε_reg/m_c)` 的破缺是對**一般** `m_I` 推的;在平衡 OT 下它恰好為零。
-    T1 的凍結 `w` 沒有這個保護(隨機 softmax,`m_I` 離散度 17%),所以那裡才看得到
-    線性於 `ε_reg` 的殘餘。
+    列 KL 軟錨定使 `m_I` 分散(實測離散度 131%,凍結 `w` 是 17%),破缺於是現形。
+    三條斷言:
 
-    這條同時是 `∂w/∂q` 那條路徑的嚴格檢查:總力為零要求隱式微分算出的
-    `(∂w/∂q)ᵀ ∂V/∂w` 也精確相消。若隱式微分少了 `(I - ∂T/∂z)^{-1}` 這個因子
-    (「收斂後多走一步」那個近似),前向的 `w` 一模一樣,但這裡的相消會壞掉。
+    1. `ε_reg → 0` 時仍回到機器精度 —— 破缺的唯一來源是 `ε_reg`,不是別處;
+    2. `|Σ_i F_i| ∝ ε_reg` —— 歸因,持續注入型 bug 不會隨 `ε_reg → 0` 消失;
+    3. `|Σ_i F_i|/|F| < ε_reg/m_c` —— **§11-5 那條量級斷言的首次實測**。
+       至今它只有推導。前置因子依體系而定(本體系 0.0084),故這是上界檢查,
+       不是預測值檢查。
     """
-    model = _model_with_eps(toy, eps_scale)
-    F = api.forces(state0, model)
-    residual = float(jnp.linalg.norm(jnp.sum(F, axis=0)))
-    scale = float(jnp.linalg.norm(F))
-    assert residual / scale < 1e-13, (
-        f"ε_reg={model.cg.eps_reg:.4g} 時殘餘總力 {residual:.3e}(力的量級 {scale:.3e})"
-        " —— 平移不變性被破壞。依序查:cost 是否只依賴相對位置、"
-        "V_eff 是否只依賴相對位置、隱式微分是否漏了 (I - ∂T/∂z)^{-1}"
+    f0 = api.forces(state0, _model_with_eps(toy, 0.0))
+    residual0 = float(jnp.linalg.norm(jnp.sum(f0, axis=0)))
+    scale0 = float(jnp.linalg.norm(f0))
+    assert residual0 / scale0 < 1e-13, (
+        f"ε_reg=0 時殘餘總力仍有 {residual0:.3e} —— 有一個與 ε_reg 無關的動量來源。"
+        "依序查:cost 是否只依賴相對位置、V_eff 是否只依賴相對位置、"
+        "隱式微分是否漏了 (I - ∂R/∂α)^{-1}"
+    )
+
+    ratios, bounds = [], []
+    for sc in EPS_SCAN:
+        model = _model_with_eps(toy, sc)
+        f = api.forces(state0, model)
+        tot = float(jnp.linalg.norm(jnp.sum(f, axis=0)))
+        ratios.append(tot / model.cg.eps_reg)
+        bounds.append((tot / float(jnp.linalg.norm(f))) / (model.cg.eps_reg / model.cg.m_c))
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.05, f"|ΣF|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
+
+    bounds = np.array(bounds)
+    assert bounds.max() < 1.0, (
+        f"相對破缺超出 §11-5 的 O(ε_reg/m_c) 上界:{bounds}(前置因子應 < 1)"
     )
 
 
 @pytest.mark.slow
-def test_total_momentum_stays_conserved_along_trajectory(toy, model, state0, key):
-    """軌跡層的同一條:動量沿軌跡不漂,力層的精確相消不被積分器破壞。"""
+def test_momentum_drift_scales_linearly_with_eps_reg(toy, state0, key):
+    """軌跡層的同一條歸因。與 T1 同形,但在列邊際修正之前這裡是恆真的。"""
     n = int(round(40.0 / DT_LONG))
-    traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
-    scale = float(jnp.linalg.norm(state0.p))
-    excursion = float(np.max(np.abs(traj.momentum - traj.momentum[0])))
-    assert excursion / scale < 1e-12, f"動量漂移 {excursion:.3e}(動量量級 {scale:.3e})"
+    ratios = []
+    for sc in EPS_SCAN:
+        model = _model_with_eps(toy, sc)
+        traj = systems.run_trajectory(model, state0, DT_LONG, n, key, stride=5)
+        slope = np.array([stats.hac_slope(traj.t, traj.momentum[:, a]).slope
+                          for a in range(traj.momentum.shape[1])])
+        ratios.append(float(np.linalg.norm(slope)) / model.cg.eps_reg)
+    ratios = np.array(ratios)
+    spread = float(np.ptp(ratios) / ratios.mean())
+    assert spread < 0.10, f"|斜率|/ε_reg 不是常數(離散度 {spread:.3f}):{ratios}"
 
 
 # ---------------------------------------------------------------- 陰性對照
