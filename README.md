@@ -55,20 +55,23 @@ CALIBRATION → T0 → T1 → T2 → T3 → T4 → T5
 | T1 | `assignment_weights`(仅固定模式)、`cell_mass`、`cell_coordinate`、`occupancy_gate`、`coarse_potential`、`kinetic_energy`、`total_energy`、`forces`、`total_momentum`、`baoab_step` |
 | T2 | `assignment_weights` 的 Sinkhorn + 隐式微分路径(§4.1–§4.3) |
 
-## 已发现的 spec 问题(尚未回写 SPEC)
+## 测试反馈回 spec 的部分(均已回写)
 
-测试写到断言层级时浮出两处,都属于「不会报错、只会缓慢偏差」那一类:
+写断言的过程浮出三件事,都已进 SPEC,列在这里是为了让读程式码的人知道该往哪一节看:
 
-1. **`⟨ssᵀ⟩` 的记号自相矛盾。** §2.1 与 §10 T3 写协方差为 `k_BT P`,§5.3 又钉死
-   `P = k_BT·I`;两者并存得出 `(k_BT)²I`,与 §5.3 自己的 `⟨s(t)s(0)ᵀ⟩ = k_BT e^{At}`
-   及 §6.2 的 `Σ_Δ = P - e^{AΔt}P e^{AᵀΔt}` 都矛盾。自洽的读法是
-   `⟨ssᵀ⟩ = P = k_BT·I`。测试断言的是 Lyapunov 一致性(FDT 真正挂着的那一项),
-   故不论 spec 日后采哪种记号都不必改。
-   见 `tests/test_t0_precondition.py::test_stationary_covariance_is_kT_identity`。
+1. **`⟨ssᵀ⟩` 的记号已统一为 `P`** —— §5.3 新增「记号约定」,钉死 `P ≡ ⟨ssᵀ⟩ = k_BT·I`,
+   并加了「断言写在 Lyapunov 方程上、不要硬写 `k_BT·I`」的实作提示(`Σ` 被误独立学习时,
+   硬写常数的版本会静默通过)。见 `tests/test_t0_precondition.py`。
 
-2. **`V_eff` 必须只依赖粗粒单元之间的相对位置 —— spec 没写。** §2.2 论证平移不变性
-   时只处理到 `Q_I → Q_I + c` 便宣称破缺止于 `O(ε_reg/m_c)`,那一步默认了
-   `Σ_I h(m_I) V_eff(Q_I + c) = Σ_I h(m_I) V_eff(Q_I)`。`V_eff` 若是绝对坐标的逐点
-   函数(神经网路参数化的预设情形),破缺是 `O(1)`,§9.1 的动量诊断与 §11-5 的量级
-   全部落空。逐单元输出与平移不变性不冲突(如同 per-atom 神经网路势),但这是硬性
-   要求。已钉成断言:两个 `test_coarse_potential_is_translation_invariant`。
+2. **`V_eff` 只依赖粗粒单元之间的相对位置** —— §2.2 新增「`V_eff` 的硬性要求」,
+   明列为 §9.1 动量诊断与 §11-5 量级断言的**隐含前提**,并要求在实作中显式测试。
+   见两个 `test_coarse_potential_is_translation_invariant`。
+
+3. **`ε` 的上界** —— §4.1 只规定了 `ε` 的下界侧(`ε → 0` 时可微性消失)。
+   T2 的前提检查 `‖∂w/∂q‖/‖w‖ > 1e-3` 是从测试那头反推出的**上界**侧:`ε` 大到
+   `∂w/∂q` 消失时,软分配实质退化成均匀分配,同时 T2 全层变成恒真测试。
+   1e-3 是照玩具体系订的经验代理,不是可移植的物理量;已列入 §4.5 待实测回填项,
+   与 `δ_w`、漂移阈值并列。
+
+§15 记录了流程层面的教训(契约先冻结、校准层、INV-6 机械化、各层关键断言、以及
+步长窗口那条已知限制)。

@@ -39,12 +39,9 @@ def test_stationary_covariance_is_kT_identity(toy):
     的解只能是 `kT · I`。这条一旦不成立,唯一可能是 `Σ` 被当成独立参数学了 ——
     INV-3 明列的**唯一逃逸口**。
 
-    > **spec 记号不一致(已知,尚未回写 spec)**:§2.1 与 §10 T3 写 `s` 的协方差为
-    > `k_BT P`,而 §5.3 同时钉死 `P = k_BT·I`;两者并存会得出 `⟨ssᵀ⟩ = (k_BT)²I`,
-    > 与 §5.3 自己的 `⟨s(t)s(0)ᵀ⟩ = k_BT e^{At}` 及 §6.2 的
-    > `Σ_Δ = P - e^{AΔt}P e^{AᵀΔt}` 都矛盾。自洽的读法是 `⟨ssᵀ⟩ = P = k_BT·I`,
-    > 本测试按此写。测试断言的是 Lyapunov 一致性(FDT 真正挂着的那一项),
-    > 故不论 spec 日后采哪种记号,这里的判据都不必改。
+    > 记号见 §5.3「记号约定」:`P ≡ ⟨ssᵀ⟩ = k_BT·I`。spec 初稿曾在 §2.1、§10 写作
+    > `N(0, k_BT P)`,与 `P = k_BT·I` 并存会得出 `(k_BT)²I`,已全文统一为 `P`。
+    > 本测试断言的是 Lyapunov 一致性(FDT 真正挂着的那一项),故不依赖记号选择。
     """
     P = api.stationary_covariance(toy.gle, toy.cg.kT)
     d_s = toy.gle.L.shape[0]
