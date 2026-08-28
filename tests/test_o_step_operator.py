@@ -149,3 +149,120 @@ def test_noise_covariance_stays_psd(toy, port):
             assert bool(jnp.any(jnp.isnan(jnp.linalg.cholesky(q)))), (
                 "u 區塊奇異時 Cholesky 竟然成功 —— 那條「必須用特徵分解」的理由要重查"
             )
+
+
+# ---------------------------------------------------------------- 端口度量
+
+def _analytic_joint_covariance(gle, cg, metric, dim):
+    """`S = blockdiag(kT·G ⊗ I_dim, I_M ⊗ P)` —— 聯合定態協方差的解析式。"""
+    kT, m_max = cg.kT, cg.M_max
+    p_mat = _gle.stationary_covariance(gle, kT)
+    n_u = m_max * dim
+    n = n_u + m_max * p_mat.shape[0]
+    s = jnp.zeros((n, n), dtype=p_mat.dtype)
+    s = s.at[:n_u, :n_u].set(kT * jnp.kron(metric, jnp.eye(dim, dtype=p_mat.dtype)))
+    s = s.at[n_u:, n_u:].set(jnp.kron(jnp.eye(m_max, dtype=p_mat.dtype), p_mat))
+    return s, n_u
+
+
+def test_port_metric_is_the_coarse_inverse_mass_matrix(toy, port):
+    """`Cov(Q̇) = kT·G` —— **端口度量目前唯一的直接守衛**。
+
+    `G` 是 T3 耦合的核心構造,但 repo 裡驗它的只有 `test_coupled_generator_has_no_
+    independent_B`,而那條守的是 INV-3 的 `B`(兩個非對角塊互為負轉置),**對 `G` 本身
+    寫得對不對完全不敏感** —— `G` 換成任何對稱矩陣,負轉置關係照樣成立。
+
+    這條走的是完全獨立的路徑:不碰生成元、不碰 Lyapunov、不碰 Van Loan。從
+    `Q̇_I = Σ_i β_iI p_i/m_i` 與 Maxwell 分佈 `p_i ~ N(0, kT·m_i)` 直接算
+
+        Cov(Q̇)_IJ = Σ_i β_iI β_iJ · kT·m_i / m_i² = kT · Σ_i β_iI β_iJ / m_i = kT·G_IJ
+
+    亦即 **`G` 就是粗粒座標的逆質量矩陣**,而這條等式是它的等分定理。這個身分不是被
+    設計出來的,是端口度量寫對時的必然後果 —— 所以它可以拿來驗「寫對了沒」。
+
+    附三個寫錯的對照,確認判準不是恆真:漏掉 `1/m_i`、用 `m_I` 取代 `m_i`、整體縮放 5%,
+    相對差分別為 5.2e-2、1.03、4.8e-2,都遠高於抽樣誤差。
+    """
+    kT = toy.cg.kT
+    n_samples = 200_000
+    n_particles, dim = toy.q0.shape
+    model = systems.make_dynamic_model(toy)
+    state = api.State(q=toy.q0, p=toy.p0,
+                      s=jnp.zeros((toy.cg.M_max, toy.gle.L.shape[0])))
+    beta, metric = integrator.port_metric(state, model)
+
+    momenta = (jnp.sqrt(kT * toy.masses)[None, :, None]
+               * jax.random.normal(jax.random.key(0), (n_samples, n_particles, dim)))
+    qdot = jnp.einsum("iI,nid->nId", beta / toy.masses[:, None], momenta)
+    empirical = jnp.einsum("nId,nJd->IJ", qdot, qdot) / (n_samples * dim)
+
+    reference = kT * metric
+    scale = float(jnp.max(jnp.abs(reference)))
+    sampling_error = float(np.sqrt(2.0 / (n_samples * dim)))
+    rel = float(jnp.max(jnp.abs(empirical - reference))) / scale
+    assert rel < 4.0 * sampling_error, (
+        f"Cov(Q̇) 與 kT·G 相差 {rel:.3e},抽樣誤差僅 {sampling_error:.1e} —— "
+        "端口度量寫錯了。查 β = w/(m_I+ε_reg) 與 1/m_i 這兩個因子"
+    )
+
+    # 陰性對照:三種寫錯的 G 都必須被拒絕,否則本條是恆真測試
+    cell = api.cell_mass(api.assignment_weights(model.assignment, toy.q0))
+    wrong = {
+        "漏掉 1/m_i": beta.T @ beta,
+        "用 m_I 取代 m_i": (beta / cell[None, :]).T @ beta,
+        "整體縮放 5%": metric * 1.05,
+    }
+    for label, bad in wrong.items():
+        bad_rel = float(jnp.max(jnp.abs(empirical - kT * bad))
+                        / jnp.max(jnp.abs(kT * bad)))
+        assert bad_rel > 10.0 * sampling_error, (
+            f"寫錯的 G({label})相對差只有 {bad_rel:.3e},本條測試分辨不出來"
+        )
+
+
+def test_coarse_velocity_covariance_is_kT_times_G(toy, port):
+    """耦合 O 步的定態 `Cov(u) = kT·G`,對任意 `γ ≠ 0`。
+
+    上一條驗 `G` 的**定義**寫對沒有;這條驗**耦合動力學保住它**。判準是解析式
+    `S = blockdiag(kT·G⊗I, I⊗P)` 滿足離散 Lyapunov `Φ S Φᵀ + Q = S`,其中 `(Φ, Q)`
+    來自本 repo 的 Van Loan 實作 —— 不經 scipy,兩條路徑因而是獨立的。
+
+    `(u,s)` 那個交叉塊的相消正是 §5.3 逐點抵消恆等式在**協方差層**的形式:
+    `-kT·G_IJ γ_J C` 與 `+kT·G_IJ γ_J C` 逐項對消。
+
+    **`γ = 0` 不能列入。** 該情形下 `u` 完全脫耦、無阻尼,`S_uu` 不被 Lyapunov 決定
+    (任何值都滿足),`u` 區塊的殘差恆為 0 —— 測試會通過但沒有內容。
+    """
+    dim = toy.q0.shape[1]
+    for gamma_value in (1.0, 0.3, 0.01):
+        gamma = jnp.full((toy.cg.M_max,), gamma_value)
+        phi, sqrt_q, n_u = integrator.coupled_o_step_operator(
+            toy.gle, toy.cg.kT, 0.005, port, gamma)
+        joint, _ = _analytic_joint_covariance(toy.gle, toy.cg, port, dim)
+        residual = phi @ joint @ phi.T + sqrt_q @ sqrt_q.T - joint
+        rel = float(jnp.linalg.norm(residual[:n_u, :n_u])
+                    / jnp.linalg.norm(joint[:n_u, :n_u]))
+        assert rel < 1e-12, f"γ={gamma_value}:u 區塊殘差 {rel:.3e}"
+
+
+def test_slot_covariance_stays_P_for_any_gamma(toy, port):
+    """`Cov(s_I) = P` 對任意 `γ`,含 `0` 與 `1`。
+
+    `(s,s)` 塊的 Lyapunov 化為 `I ⊗ (AP + PAᵀ + ΣΣᵀ) = 0`,**與 `γ` 無關**。所以
+    每個 slot 的 `s` 定態恆為 `P`,與佔據度、與耦合強度都無關。
+
+    這條的用途不只是驗實作:它是 §8.2 補噪在連續演化下**沒有對象**的理由。補噪存在的
+    前提是「線性投影把二階矩壓到 `π²` 倍」,而那個壓縮只發生在離散事件裡;連續演化下
+    二階矩從未離開 `P`,沒有「變冷」這回事可補。與 `γ = 0` 一起掃,是因為抽空的 slot
+    正是最容易讓人以為需要補噪的情形。
+    """
+    dim = toy.q0.shape[1]
+    for gamma_value in (0.0, 0.01, 0.3, 1.0):
+        gamma = jnp.full((toy.cg.M_max,), gamma_value)
+        phi, sqrt_q, n_u = integrator.coupled_o_step_operator(
+            toy.gle, toy.cg.kT, 0.005, port, gamma)
+        joint, _ = _analytic_joint_covariance(toy.gle, toy.cg, port, dim)
+        residual = phi @ joint @ phi.T + sqrt_q @ sqrt_q.T - joint
+        rel = float(jnp.linalg.norm(residual[n_u:, n_u:])
+                    / jnp.linalg.norm(joint[n_u:, n_u:]))
+        assert rel < 1e-12, f"γ={gamma_value}:s 區塊殘差 {rel:.3e}"

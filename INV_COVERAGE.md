@@ -36,10 +36,10 @@
 | **INV-2** `w` 梯度完整 | `test_forces_are_the_gradient_of_total_energy`、`test_plan_jacobian_matches_finite_difference` | **有分辨力**。附陰性對照:`stop_gradient` 掉 `w` 後累積漂移差 3528 倍 |
 | **INV-3** `A=-LLᵀ+K`、`Σ` 推導、**兩側同一 `C`** | `test_stationary_covariance_solves_lyapunov` 等三條 | **部分**。`Σ` 有守(縮放 1.3 倍 ⟹ `P` 由 `1.0·I` 變 `1.69·I`);**`C` 完全沒有** —— 見下 |
 | **INV-4** `√g` 對稱耦合 | `test_qp_is_independent_of_s_and_noise_at_g_zero` | **會過期** —— 見下 |
-| **INV-5** `s` 交接 | — | 機制未實作(P4 那一輪)。誠實的空白 |
+| **INV-5** `s` 交接 | — | **在正常運行中沒有對象**(SPEC §4.7:無離散事件),條文封存於 §14.6b。不是空白,是**待命** —— 退出策略落地那天它同時恢復,屆時必須連同「觸發時刻條件偏置」一起補守衛,不能只守公式 |
 | **INV-6** 層序 | `conftest.py` 的門禁 | **有分辨力**,已機械化 |
 | **INV-7** `τ_g ≥ 10·τ_M` | — | 機制未實作,且 `τ_M` 這個量尚不存在。誠實的空白 |
-| **INV-8** 平滑 `h` 閘門、`V_eff` 全 slot 計算 | `test_cell_masses_are_not_pinned_and_respond_to_q` + T2b 六項 | **本輪剛恢復**。但跳過條款(`h < δ_c`)未實作,`δ_c` 在 `src/` 零使用 |
+| **INV-8** 平滑 `h` 閘門、`V_eff` 全 slot 計算 | `test_cell_masses_are_not_pinned_and_respond_to_q` + T2b 六項 | **部分**。跳過條款(`γ_I·‖Cᵀs_I‖ < δ_Γ`)未實作,`δ_Γ` 尚無欄位 |
 
 ## 三格需要說明
 
