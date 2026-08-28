@@ -90,3 +90,46 @@ def test_gamma_kernel_uses_one_and_the_same_C(toy):
 def test_gle_skip_criterion_is_on_the_product(toy):
     """INV-8 的跳過條款:判準在 `γ_I·‖Cᵀs_I‖ < δ_Γ`,不在 `h` 上。"""
     raise NotImplementedError("§2.1 的 GLE 耦合層跳過")
+
+
+def test_lambda_floor_does_not_bound_tau_M(toy):
+    """INV-3 的對角下限買到 Hurwitz,**買不到 `τ_M` 的上界** —— 該宣稱曾寫在 §5.3。
+
+    先前 §5.3、§10 T3、§14.1 三處都寫著「`τ_M` 因此獲得由構造保證的上界
+    `1/λ_floor`」。錯在推論方向:
+
+    - 對角非零 ⟹ 三角非奇異 ⟹ `LLᵀ ≻ 0` ⟹ `A` Hurwitz。**成立。**
+    - 對角 `≥ λ_floor` ⟹ `σ_min(L) ≥ λ_floor`。**不成立** —— 非對角元夠大時
+      `L` 仍可任意接近奇異,而 `τ_M ≤ 1/σ_min(L)²` 才是真正的上界。
+
+    這條測試把反例釘成斷言,因為錯誤的宣稱不會自己變紅:它是一句話,不是一段程式。
+    `prior_memory_time` 是正確的量,同時斷言它確實是上界。
+
+    > **這個錯誤是被 §15.8 那條規矩抓到的** —— 規範文件裡的每個數值約束都該有一個
+    > 代入實際值的檢查。第一次是 `ε_reg` 代預設值,這次是代玩具體系實際抽出的 `L`,
+    > 而且那組 `L` 是隨機抽的、不是為了打臉構造的。
+    """
+    from mgle import gle as _gle
+
+    # 反例:對角恰好守住 λ_floor,τ_M 仍隨非對角元任意增大
+    floor = 0.2
+    taus = []
+    for off in (1.0, 5.0, 20.0):
+        L = jnp.array([[floor, 0.0], [off, floor]])
+        bad = api.GLEParams(L=L, K=jnp.zeros((2, 2)), C=jnp.zeros((2, 1)),
+                            lambda_floor=floor)
+        A = np.asarray(_gle.drift_matrix(bad))
+        taus.append(1.0 / np.min(np.abs(np.linalg.eigvals(A).real)))
+        assert float(jnp.min(jnp.diagonal(_gle.effective_L(bad)))) >= floor
+
+    assert taus[0] > 1.0 / floor, (
+        f"反例失效:非對角 1.0 時 τ_M = {taus[0]:.1f},未超過 1/λ_floor = {1/floor}")
+    assert taus[-1] / taus[0] > 100.0, (
+        f"τ_M 未隨非對角元發散:{[round(t, 1) for t in taus]} —— "
+        "本測試的反例失去說服力,重寫它而不是放寬門檻")
+
+    # 正確的上界對真實體系成立
+    A = np.asarray(_gle.drift_matrix(toy.gle))
+    tau_M = 1.0 / np.min(np.abs(np.linalg.eigvals(A).real))
+    assert tau_M <= float(_gle.prior_memory_time(toy.gle)) * (1 + 1e-12), (
+        f"τ_M = {tau_M:.4g} 超過先驗上界 {float(_gle.prior_memory_time(toy.gle)):.4g}")

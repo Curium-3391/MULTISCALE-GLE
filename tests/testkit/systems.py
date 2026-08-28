@@ -131,8 +131,25 @@ class ToySystem:
 
 
 def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
-                     d_s: int = 3, kT: float = 1.0) -> ToySystem:
-    """`N = prod(shape)` 個粒子的 3D 小簇。參數全部由 `seed` 決定,逐位可重現。"""
+                     d_s: int = 3, kT: float = 1.0,
+                     tau_M: float = 0.0305) -> ToySystem:
+    """`N = prod(shape)` 個粒子的 3D 小簇。參數全部由 `seed` 決定,逐位可重現。
+
+    `tau_M` 是**體系的記憶時標,不是可調的舒適度旋鈕**。預設值由 `κ = τ_M/τ_c ≈ 0.1`
+    反推:實測本體系的粗粒速度自相關時間 `τ_c ≈ 0.305`(`g ≡ 0` 軌跡,20000 步),
+    §7.2 要求 `κ ≪ 1`,故 `τ_M ≈ 0.03`。
+
+    > **原本這裡沒有這個參數,抽出來的 `L` 給出 `τ_M = 8.84`,即 `κ ≈ 29`。**
+    > 那不是精度不足,是體系落在 spec 自己的有效區之外 —— `κ ≫ 1` 時 §7.2 的
+    > 估計器不可信、時標分離不存在、T3 量的定態溫度不代表任何粗粒化情境。
+    > `g ≡ 0` 的 T0–T2b 完全感覺不到這件事,所以它可以一路潛伏到 T3。
+    >
+    > 順帶的好處是預算:溫度判準的分辨力由 `T/τ_M`(獨立樣本數)決定而非步數,
+    > `τ_M` 從 8.84 降到 0.03 使同樣步數的有效樣本多兩個數量級。
+    >
+    > **代價要記住**:`τ_M ≈ 6·Δt`(`Δt = 0.005`)。O 步精確故不影響穩定性(§14.3),
+    > 但耦合分裂誤差在 `τ_M` 尺度上只有 6 個取樣點。這不擋 T3,見 §14.2。
+    """
     rng = np.random.default_rng(seed)
     dim = 3
     grid = np.stack(np.meshgrid(*[np.arange(s, dtype=np.float64) for s in shape],
@@ -174,9 +191,30 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     lambda_floor = 0.2
     np.fill_diagonal(L, np.abs(np.diag(L)) + lambda_floor)
     K_raw = rng.normal(size=(d_s, d_s)) * 0.5
+    K = K_raw - K_raw.T
+
+    # ---- τ_M 校正:整體縮放 L 使 τ_M 落在 tau_M 指定的值 ----
+    # 原本這裡直接用抽出來的 L,得到 τ_M = 8.84,而實測 τ_c ≈ 0.305 ⟹ κ ≈ 29。
+    # §7.2 要求 κ ≪ 1,所以那組參數在 T3 之後是**體系本身違反 spec**,不是精度問題。
+    #
+    # 縮放而非重抽:`L → cL` **且** `K → c²K` 使 `A → c²A`,即 `s` 動力學的純時間
+    # 重標度 —— 譜整體乘 `c²`,`τ_M` 除以 `c²`,閉式、不必搜尋、不改變任何形狀。
+    #
+    # **兩者的冪次不同,這點容易寫錯**:`-LLᵀ` 是 `L` 的二次式而 `K` 是一次式,
+    # 若把 `K` 也只乘 `c`,`A` 就不是均勻縮放,可逆/不可逆兩塊的比例被改掉
+    # (振盪結構是 §11-4 的內容),而 `τ_M` 也不會落在目標值上 —— 第一版就是這樣
+    # 寫的,`τ_M` 差了 6.9 倍。
+    #
+    # **`g ≡ 0` 時這個縮放對 `(q, p)` 逐位無影響**,T1/T2 的數字必須完全不變。
+    # 若變了,那是 INV-4 滲漏 —— 比 T3 重要,停下來查。
+    # `test_qp_is_independent_of_s_and_noise_at_g_zero` 是釘住這件事的地方。
+    tau_M_raw = 1.0 / np.min(np.abs(np.linalg.eigvals(-L @ L.T + K).real))
+    scale = np.sqrt(tau_M_raw / tau_M)
+    L, K = L * scale, K * scale**2
+
     gle = api.GLEParams(
         L=jnp.asarray(L),
-        K=jnp.asarray(K_raw - K_raw.T),
+        K=jnp.asarray(K),
         C=jnp.asarray(rng.normal(size=(d_s, dim)) * 0.5),
         lambda_floor=lambda_floor,
     )

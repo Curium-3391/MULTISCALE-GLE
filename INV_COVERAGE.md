@@ -34,7 +34,7 @@
 |---|---|---|
 | **INV-1** `(Q,P)` 不獨立積分 | — | **結構性保證,無需執行期斷言**。`State` 只有 `(q, p, s)`,粗粒變數沒有欄位可以被積分。這是型別層級的排除,比斷言強;不要為它補測試 |
 | **INV-2** `w` 梯度完整 | `test_forces_are_the_gradient_of_total_energy`、`test_plan_jacobian_matches_finite_difference` | **有分辨力**。附陰性對照:`stop_gradient` 掉 `w` 後累積漂移差 3528 倍 |
-| **INV-3** `A=-LLᵀ+K`、`Σ` 推導、**兩側同一 `C`** | `test_stationary_covariance_solves_lyapunov` 等三條 | **部分**。`Σ` 有守(縮放 1.3 倍 ⟹ `P` 由 `1.0·I` 變 `1.69·I`);**`C` 完全沒有** —— 見下 |
+| **INV-3** `A=-LLᵀ+K`、`Σ` 推導、**兩側同一 `C`** | `test_stationary_covariance_solves_lyapunov` 等三條;`test_lambda_floor_does_not_bound_tau_M` | **部分**。`Σ` 有守(縮放 1.3 倍 ⟹ `P` 由 `1.0·I` 變 `1.69·I`);`λ_floor` 的失效模式**已改正並有守衛**(它買 Hurwitz,不買 `τ_M` 上界);**`C` 完全沒有** —— 見下 |
 | **INV-4** `√g` 對稱耦合 | `test_qp_is_independent_of_s_and_noise_at_g_zero` | **會過期** —— 見下 |
 | **INV-5** `s` 交接 | — | **在正常運行中沒有對象**(SPEC §4.7:無離散事件),條文封存於 §14.6b。不是空白,是**待命** —— 退出策略落地那天它同時恢復,屆時必須連同「觸發時刻條件偏置」一起補守衛,不能只守公式 |
 | **INV-6** 層序 | `conftest.py` 的門禁 | **有分辨力**,已機械化 |
@@ -97,7 +97,7 @@ m(δ_c) ≈ √δ_c·m_c = 10⁻³·m_c        (h = tanh² ⟹ m(δ_c) = m_c·at
 | `eps_floor` | `ε_reg` 的浮點下限 | §2.2 | 有作用對象(未曾觸發) |
 | `delta_c` | `m(δ_c)`,即 `ε_reg` 推導裡的質量參照 | §2.2 | **用途已改**。它**不是**跳過門檻 —— 見下 |
 | `kT` | 定態協方差 `P` | INV-3 / §5.3 | 有作用對象 |
-| `lambda_floor` | `L` 對角下限,`τ_M` 的構造性上界 | INV-3 / §5.3 | 有作用對象 |
+| `lambda_floor` | `L` 對角下限 ⟹ `A` Hurwitz | INV-3 / §5.3 | 有作用對象。**不是** `τ_M` 的上界 —— 那條宣稱已反證,上界改用 `prior_memory_time = 1/σ_min(L)²` |
 | `epsilon` | Sinkhorn 熵正則 | §4.1 | 有作用對象 |
 | `tau_kl` | 列 KL 錨定強度 | §4.1 / §4.6 | 有作用對象 |
 | `b` | 列錨點 | §4.1 / §4.6 | 有作用對象 |

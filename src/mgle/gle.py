@@ -21,6 +21,7 @@ import jax.numpy as jnp
 
 __all__ = [
     "effective_L",
+    "prior_memory_time",
     "effective_K",
     "drift_matrix",
     "diffusion_matrix",
@@ -33,8 +34,12 @@ def effective_L(gle) -> jax.Array:
     """把 `L` 投影到約束集:下三角,且對角 `≥ λ_floor`。
 
     對角下限不是數值保險,是 §5.3 明列的第二個逃逸口:`L` 對角趨零 ⟹ `S = LLᵀ`
-    趨奇異 ⟹ `λ_min(A) → 0` ⟹ `τ_M → ∞`,§14 的整條量級鏈失效。附帶好處是
-    `τ_M` 因此獲得由構造保證的上界 `1/λ_floor`,死鎖判定有先驗可查的量。
+    趨奇異 ⟹ `λ_min(A) → 0` ⟹ `τ_M → ∞`,§14 的整條量級鏈失效。
+
+    **它買到的是 Hurwitz,不是 `τ_M` 的上界。** 三角矩陣對角非零 ⟹ 非奇異 ⟹
+    `LLᵀ ≻ 0` ⟹ `A` Hurwitz,這條成立。但「對角 `≥ λ_floor` ⟹ `τ_M ≤ 1/λ_floor`」
+    **不成立** —— 非對角元夠大時 `L` 仍可任意接近奇異。上界要用 `prior_memory_time`,
+    它算的是 `1/σ_min(L)²`。本 repo 的玩具體系自己就是反例(§5.3)。
 
     投影是冪等的:合法的 `L`(下三角、對角經 softplus 後恆正且已達下限)原樣返回。
     softplus 本身屬於「原始參數 → `L`」那一段,不在這裡 —— 這裡收到的已經是 `L`。
@@ -52,6 +57,26 @@ def effective_K(gle) -> jax.Array:
     """
     K = gle.K
     return 0.5 * (K - K.T)
+
+
+def prior_memory_time(gle) -> jax.Array:
+    """`τ_M` 的**先驗上界** `1/σ_min(L)²` —— 由參數算出,不需軌跡。
+
+    `K` 反對稱 ⟹ `A` 的 Hermitian 部分是 `-LLᵀ`,故對任意本徵值
+    `Re λ(A) ∈ [-λ_max(LLᵀ), -λ_min(LLᵀ)]`,於是
+
+        τ_M = 1/|Re λ|_min ≤ 1/λ_min(LLᵀ) = 1/σ_min(L)²
+
+    **不是 `1/λ_floor`。** 那條先前寫在 §5.3 與 §14.1 裡的宣稱是錯的:下三角矩陣的
+    對角全部 `≥ λ_floor` 並不蘊含 `σ_min(L) ≥ λ_floor`。本 repo 的玩具體系是隨機抽出
+    的反例 —— `diag(L) = [0.691, 0.224, 0.508]` 全部高於 `λ_floor = 0.2`,而
+    `σ_min(L)² = 0.0156`,`τ_M = 8.84 > 1/λ_floor = 5`。
+
+    **這個量刻意不做成結構性約束。** 把 `σ_min` 壓進參數化要走 SVD 投影,那會破壞
+    下三角形式,而收益只是省下這一行 —— 與 INV-3 其他幾條(`Σ` 由 `L` 推導、
+    兩側同一個 `C`)不同,那幾條結構化的成本近乎零。**顯式計算並斷言就夠了。**
+    """
+    return 1.0 / jnp.linalg.svd(effective_L(gle), compute_uv=False)[-1] ** 2
 
 
 def drift_matrix(gle) -> jax.Array:
