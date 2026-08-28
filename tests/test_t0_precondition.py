@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from mgle import api
+from testkit import systems
 
 pytestmark = pytest.mark.t0
 
@@ -111,7 +112,13 @@ def test_toy_system_has_timescale_separation(toy):
         "§7.2 的估計器不可信,T3 的定態溫度不代表任何粗粒化情境")
     # 另一側:`τ_M` 不能塌到步長上。這**不是穩定性** —— O 步用精確指數傳播子,
     # `Δt ≳ τ_M` 也不失穩(§14.3)—— 而是耦合分裂誤差在 `τ_M` 尺度上的取樣點數。
-    # 目前 `τ_M/Δt = 6.1`,**勉強**,已記進 §14.2 當作本體系的位置;低於 4 就該
-    # 重選 `τ_M` 或降 `Δt`,而不是放寬這條。
-    assert tau_M / 0.005 > 4.0, (
-        f"τ_M/Δt = {tau_M / 0.005:.1f} —— 記憶核在時間上不可解析,見 §14.2")
+    #
+    # **這條下限先前寫 4,那是錯的。** `Δt = 0.005` 給 `τ_M/Δt = 6.1`,高於 4 而被放行,
+    # 但實測它在 `g > 0` 下產生累積性的溫度偏差(§14.2)。經驗下限改為 12,對應
+    # `Δt ≤ 0.0025`;`0.00125` 與 `0.0025` 一致,故 12 大致夠。
+    #
+    # 門檻寫在 `g > 0` 的步長上,因為那是受約束的那一層 —— `g ≡ 0` 沒有這個誤差。
+    ratio = tau_M / systems.DT_G_POSITIVE
+    assert ratio >= systems.TAU_M_OVER_DT_MIN, (
+        f"τ_M/Δt = {ratio:.1f} < {systems.TAU_M_OVER_DT_MIN} —— 耦合分裂誤差在 τ_M "
+        "尺度上不可解析,會以累積性溫度偏差的形式出現(§14.2)")

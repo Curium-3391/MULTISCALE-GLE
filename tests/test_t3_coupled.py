@@ -37,14 +37,14 @@ pytestmark = pytest.mark.t3
 # T1/T2 的窗口是照 `V_fine` 的剛度選的,而 `g ≡ 0` 時 O 步對 `(q,p)` 是嚴格恆等映射,
 # 耦合的分裂誤差根本不存在(§14.2 的「來源二」)。`γ ~ 0.5` 之後它就吃掉餘量:
 # 同一段物理時間,`Δt = 0.005` 把 `T_f` 撐高約 0.04、`T_u` 撐高約 0.10。
-DT = 0.0025
+DT = systems.DT_G_POSITIVE
 N_STEPS = 80_000          # 200 時間單位。**不可再短** —— 過渡帶穿越是稀有事件,
                           # 120 單位的窗口只抓到 2.9 倍的 γ 動態範圍,200 單位抓到 45 倍
 N_BURN = 8_000
 
 # `g ≡ 0` 的兩條(均分判定、κ 對溫度)沿用 T1/T2 的步長:那條路徑的 O 步對 `(q,p)`
 # 是嚴格恆等映射,**耦合的分裂誤差不存在**,收緊 `Δt` 只是白付一倍時間。
-DT_G_ZERO = 0.005
+DT_G_ZERO = systems.DT_G_ZERO
 G_FIXED = 0.3
 BAND_DISTANCE = 3.0      # T2b 的幾何拋棄構型:一個單元真的落在過渡帶內
 
@@ -207,7 +207,7 @@ def test_g_positive_needs_a_finer_step_than_T1_T2(toy):
     assert coarse_f - fine_f > 0.015, (
         f"`Δt = 0.005` 與 `0.0025` 的 T_f 只差 {coarse_f - fine_f:+.4f}(150 時間單位)"
         " —— 若真的收斂了,本層的步長要求與那段修訂記錄都要重寫,不要放寬本測試")
-    assert DT <= 0.0025, f"本層的 DT = {DT},超過收斂步長"
+    assert DT <= systems.DT_G_POSITIVE, f"本層的 DT = {DT},超過收斂步長"
 
 
 @pytest.mark.slow
