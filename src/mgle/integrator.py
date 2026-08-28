@@ -26,18 +26,21 @@ import jax.scipy.linalg as jsl
 
 from mgle import gle as _gle
 from mgle.assign import weights
-from mgle.coarse import cell_mass, forces
+from mgle.coarse import cell_mass, forces, occupancy_gate
 
 __all__ = ["o_step_operator", "coupled_generator", "coupled_o_step_operator",
-           "port_metric", "baoab_step"]
+           "port_metric", "coupling_gamma", "baoab_step"]
 
 
 def _coupling_is_off(g) -> bool:
     """`g` 是否在**追蹤期**就確定為零。
 
-    刻意要求靜態零而非執行期比較:`g > 0` 的耦合 O 步是 T3 的內容,尚未實作。
-    若這裡寫成 `lax.cond`,一個非零的 `g` 會靜默走進未實作的分支;寫成靜態檢查,
-    則 T1/T2 之外的用法會在追蹤期就撞上明確的 NotImplementedError。
+    刻意要求靜態零而非執行期比較:兩條 O 步路徑的語意不同(定態公式 vs Van Loan),
+    而 `g = 0` 那條必須對 `(q, p)` 是**逐位**恆等映射。寫成 `lax.cond` 會讓兩條都被
+    追蹤,`expm` 的舍入滲進 `g = 0` 的路徑,`test_qp_is_independent_of_s_and_noise_at_g_zero`
+    隨之失敗 —— 看起來像 INV-4 滲漏,實則是分派方式的問題(§6.2)。
+
+    陣列型 `g`(逐單元)一律走耦合路徑,即使它恰好全零:那是執行期才知道的事。
     """
     return isinstance(g, (int, float)) and float(g) == 0.0
 
@@ -61,7 +64,11 @@ def o_step_operator(gle, kT: float, dt: float):
 
 
 def baoab_step(state, model, dt: float, key):
-    """BAOAB 一步。目前只實作 `g ≡ 0`(T1/T2);`g > 0` 的耦合 O 步屬 T3。
+    """BAOAB 一步。`g ≡ 0` 走定態公式的 O 步,`g > 0` 走 Van Loan 的耦合 O 步。
+
+    **分派是追蹤期的靜態分支,不是執行期比較**(`_coupling_is_off`)。一律改走
+    Van Loan 會在 `g = 0` 付出 `expm` 的舍入,而 T1 的逐位比對測試會因此失敗 ——
+    看起來像 INV-4 滲漏。語意不同的兩條路徑不得用執行期條件切換(§6.2)。
 
     力在一步內算兩次(B 步各一次)。可以把上一步的末端力帶進 carry 省一半,
     但那要讓 `State` 多帶一個與物理無關的欄位,在 T1/T2 綠燈之前不值得 ——
@@ -69,25 +76,72 @@ def baoab_step(state, model, dt: float, key):
     """
     from mgle.api import State
 
-    if not _coupling_is_off(model.g):
-        raise NotImplementedError(
-            "√g 對稱耦合的 O 步(§5.3、§6.1)屬 T3;T1/T2 一律 g ≡ 0"
-        )
-
     inv_m = 1.0 / model.masses[:, None]
     q, p, s = state.q, state.p, state.s
 
     p = p + 0.5 * dt * forces(State(q=q, p=p, s=s), model)      # B
     q = q + 0.5 * dt * p * inv_m                                 # A
 
-    expA, chol = o_step_operator(model.gle, model.cg.kT, dt)     # O
-    noise = jax.random.normal(key, s.shape, dtype=s.dtype)
-    s = s @ expA.T + noise @ chol.T
+    if _coupling_is_off(model.g):                                # O
+        expA, chol = o_step_operator(model.gle, model.cg.kT, dt)
+        noise = jax.random.normal(key, s.shape, dtype=s.dtype)
+        s = s @ expA.T + noise @ chol.T
+    else:
+        p, s = _coupled_o_step(State(q=q, p=p, s=s), model, dt, key)
 
     q = q + 0.5 * dt * p * inv_m                                 # A
     p = p + 0.5 * dt * forces(State(q=q, p=p, s=s), model)      # B
 
     return State(q=q, p=p, s=s)
+
+
+def coupling_gamma(state, model):
+    """`γ_I = √(g · h(m_I))`(INV-4 的 `√g` 對稱耦合 + INV-8 的平滑佔據度門控)。
+
+    **「固定 `g`」不等於「固定 `γ`」。** `h(m_I)` 隨 `q` 變,所以 T3 即使 `g` 是外部
+    給的常數,耦合仍是**狀態相關**的 —— `γ` 每一步都要重算,不能在追蹤期算一次帶著走。
+    INV-4 的逐點抵消論證在這裡第一次真正受力:抵消必須對**當步的** `γ` 成立,而不是
+    對某個預先算好的 `γ`。
+
+    `√` 而非 `g·h` 本身:兩腿各拿一個 `√(g·h)`,乘起來才是 `g·h`(§5.3)。
+    """
+    w = weights(model.assignment, state.q)
+    h = occupancy_gate(cell_mass(w), model.cg.m_c)
+    return jnp.sqrt(jnp.asarray(model.g) * h)
+
+
+def _coupled_o_step(state, model, dt: float, key):
+    """`g > 0` 的 O 步:`(u, s)` 聯合精確傳播,再把 `Δu` 經同一個 `β` 回投到 `p`。
+
+    `q` 在 O 步被凍結,故 `β`、`G`、`γ` 在這一步之內是常數,聯合系統是常係數 OU,
+    可用 Van Loan 精確傳播(§6.2)。
+
+    **回投必須經 `G` 的偽逆,理由是功率逐點抵消(INV-4)。** 端口結構規定粗粒側的
+    衝量 `Δπ` 經**同一個 `β`** 回到細粒側:
+
+        Δp_i = Σ_I β_iI Δπ_I     ⟹     Δu_I = Σ_J G_IJ Δπ_J
+
+    故 `Δπ = G⁺ Δu`。`G` 在單元線性相關時奇異(§5.3b),用 `pinv` 而非 `solve` ——
+    奇異方向上沒有可回投的動量,偽逆給的正是「該方向不動 `p`」。
+
+    > **不可改成「直接把 `u_new` 寫回 `p`」**:那需要一個 `u → p` 的逆映射,而 `β`
+    > 的零空間(細粒度內部運動)不在粗粒座標的像裡。硬寫回會把細模的動量一併改掉,
+    > 破壞的正是 §5.3 那條逐點抵消,而症狀是能量緩慢漂移 —— 與 INV-4 的失效模式同型。
+    """
+    beta, G = port_metric(state, model)
+    gamma = coupling_gamma(state, model)
+    p, s = state.p, state.s
+    M, dim = G.shape[0], p.shape[1]
+
+    phi, sq, n_u = coupled_o_step_operator(model.gle, model.cg.kT, dt, G, gamma)
+
+    u = (beta / model.masses[:, None]).T @ p                    # (M, dim)
+    x = jnp.concatenate([u.reshape(-1), s.reshape(-1)])
+    noise = jax.random.normal(key, x.shape, dtype=x.dtype)
+    x = phi @ x + sq @ noise
+
+    du = x[:n_u].reshape(M, dim) - u
+    return p + beta @ jnp.linalg.pinv(G) @ du, x[n_u:].reshape(s.shape)
 
 def port_metric(state, model):
     """端口度量 `G_IJ = Σ_i β_iI β_iJ / m_i`,以及 `β_iI = w_iI/(m_I + ε_reg)`。
@@ -152,8 +206,7 @@ def coupled_o_step_operator(gle, kT: float, dt: float, G, gamma):
     `√Q` 用對稱特徵分解而非 Cholesky:`γ = 0` 時 `u` 區塊完全沒有噪聲,`Q` 在該區塊
     奇異,Cholesky 會失敗。
 
-    > **本函數尚未接進 `baoab_step`。** `g > 0` 的積分屬 T3,未放行;此處只提供算子
-    > 本身與它的一致性守衛。`g ≡ 0` 仍走 `o_step_operator` 的定態公式,分派由**追蹤期
+    > **本函數由 `_coupled_o_step` 呼叫(T3)。**`g ≡ 0` 仍走 `o_step_operator` 的定態公式,分派由**追蹤期
     > 靜態分支**決定(`_coupling_is_off`)—— 一律改走 Van Loan 會在 `g = 0` 付出
     > `expm` 的舍入,`test_qp_is_independent_of_s_and_noise_at_g_zero` 的逐位比對隨之失效。
     """

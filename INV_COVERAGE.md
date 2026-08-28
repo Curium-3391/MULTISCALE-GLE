@@ -35,10 +35,10 @@
 | **INV-1** `(Q,P)` 不獨立積分 | — | **結構性保證,無需執行期斷言**。`State` 只有 `(q, p, s)`,粗粒變數沒有欄位可以被積分。這是型別層級的排除,比斷言強;不要為它補測試 |
 | **INV-2** `w` 梯度完整 | `test_forces_are_the_gradient_of_total_energy`、`test_plan_jacobian_matches_finite_difference` | **有分辨力**。附陰性對照:`stop_gradient` 掉 `w` 後累積漂移差 3528 倍 |
 | **INV-3** `A=-LLᵀ+K`、`Σ` 推導、**兩側同一 `C`** | `test_stationary_covariance_solves_lyapunov` 等三條;`test_lambda_floor_does_not_bound_tau_M` | **部分**。`Σ` 有守(縮放 1.3 倍 ⟹ `P` 由 `1.0·I` 變 `1.69·I`);`λ_floor` 的失效模式**已改正並有守衛**(它買 Hurwitz,不買 `τ_M` 上界);**`C` 完全沒有** —— 見下 |
-| **INV-4** `√g` 對稱耦合 | `test_qp_is_independent_of_s_and_noise_at_g_zero` | **會過期** —— 見下 |
+| **INV-4** `√g` 對稱耦合 | `test_qp_is_independent_of_s_and_noise_at_g_zero`;T3 的 `test_slot_covariance_is_P_under_time_varying_gamma`、`test_gamma_actually_varies_along_the_trajectory` | **部分**。`g > 0` 已上線,`γ = √(g·h)` 的狀態相關性有前置守衛;但 P3 的「同一步共用 `√(gh)`」與「`-√g·Cᵀs` 隨 `g→0` 連續趨零」仍**沒有**直接斷言 |
 | **INV-5** `s` 交接 | — | **在正常運行中沒有對象**(SPEC §4.7:無離散事件),條文封存於 §14.6b。不是空白,是**待命** —— 退出策略落地那天它同時恢復,屆時必須連同「觸發時刻條件偏置」一起補守衛,不能只守公式 |
 | **INV-6** 層序 | `conftest.py` 的門禁 | **有分辨力**,已機械化 |
-| **INV-7** `τ_g ≥ 10·τ_M` | — | 機制未實作,且 `τ_M` 這個量尚不存在。誠實的空白 |
+| **INV-7** `τ_g ≥ 10·τ_M` | — | 機制未實作。**`τ_M` 現在可量了**(T3 之後),但 `τ_g` 要 T4 才有對象,故仍是待命 —— **不要因為 `τ_M` 出現就以為這條可以驗了** |
 | **INV-8** 平滑 `h` 閘門、`V_eff` 全 slot 計算 | `test_cell_masses_are_not_pinned_and_respond_to_q` + T2b 六項 | **部分**。跳過條款(`γ_I·‖Cᵀs_I‖ < δ_Γ`)未實作,`δ_Γ` 尚無欄位 |
 
 ## 三格需要說明
