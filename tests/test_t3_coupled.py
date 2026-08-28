@@ -239,3 +239,67 @@ def test_fine_and_coarse_equipartition_at_g_zero(toy):
     assert abs(ratio - 1.0) < 0.08, (
         f"T_u/T_f = {ratio:.4f} —— 粗粒投影與細粒內部模沒有均分。"
         "T4 的 κ 估計要求殘差力自相關在定態上量,不均分意味著『定態』是初始條件的函數")
+
+
+@pytest.mark.slow
+def test_kappa_rises_with_temperature(toy):
+    """`dκ/dT > 0` —— §7.4b 那條慢迴路是**正反饋**,這條把符號釘住。
+
+    迴路是 `g ↑ → 升溫 → τ_c 短 → κ ↑ → g(κ) ↑`,時標 `τ_therm ≳ 600`,比 `τ_M` 大
+    四個數量級,**INV-7 的 EMA 對它無效**(`τ_g ≈ 0.3` 在 600 的尺度上等於沒有平滑)。
+
+    符號若是負的,整段分析要重寫;所以它是個前提,不是觀察。實測(`g = 0`,縮放初始
+    動量改變溫度,量粗粒速度自相關):
+
+    | `T_f/k_BT` | `τ_c` | `κ` |
+    |---|---|---|
+    | 0.535 | 0.2995 | 0.1019 |
+    | 0.781 | 0.2859 | 0.1067 |
+    | 1.230 | 0.2604 | 0.1171 |
+    | 1.893 | 0.2244 | 0.1359 |
+
+    `d(log κ)/d(log T) = +0.227`。**迴路自我限制,理由是 INV-4** —— `√g` 對稱耦合使
+    聯合定態與 `γ` 無關(§6.2),故 `T* = k_BT` 不隨 `g` 移動,正反饋只加速趨近。
+    直接縮放摩擦或噪聲(INV-4 明文禁止)會讓 `T*` 依賴 `g`,迴路隨即失控。
+
+    本測試只取兩個溫度,四點掃描的數字記在上表;要的是**符號**與大致斜率。
+    """
+    import jax
+    import jax.numpy as jnp
+
+    model = systems.make_t2b_model(toy, BAND_DISTANCE, g=0.0)
+    st0 = systems.initial_state(toy, jax.random.key(0))
+    A = np.asarray(_gle.drift_matrix(toy.gle))
+    tau_M = 1.0 / np.min(np.abs(np.linalg.eigvals(A).real))
+
+    def tau_c(scale, n=20_000, burn=2_000):
+        st = api.State(q=st0.q, p=scale * st0.p, s=st0.s)
+        key = jax.random.key(1)
+
+        def step(carry, _):
+            s, k = carry
+            k, sub = jax.random.split(k)
+            s = api.baoab_step(s, model, DT, sub)
+            beta, G = port_metric(s, model)
+            t_f, _ = systems.kinetic_temperatures(s, model)
+            return (s, k), ((beta / model.masses[:, None]).T @ s.p, t_f)
+
+        _, (u, t_f) = jax.lax.scan(step, (st, key), None, length=n + burn)
+        u = np.asarray(u)[burn:].reshape(n, -1)
+        u = u - u.mean(axis=0)
+        c0 = (u * u).sum(axis=1).mean()
+        acf = np.array([(u[:n - l] * u[l:]).sum(axis=1).mean() / c0
+                        for l in range(0, 4000, 5)])
+        cut = int(np.argmax(acf < 0)) if np.any(acf < 0) else len(acf)
+        return float(np.sum(acf[:cut]) * 5 * DT), float(np.asarray(t_f)[burn:].mean())
+
+    tc_cold, t_cold = tau_c(0.7)
+    tc_hot, t_hot = tau_c(1.8)
+    k_cold, k_hot = tau_M / tc_cold, tau_M / tc_hot
+
+    assert t_hot > 2.0 * t_cold, f"兩個溫度太接近:{t_cold:.3f} vs {t_hot:.3f}"
+    assert k_hot > k_cold, (
+        f"κ 未隨溫度上升(冷 {k_cold:.4f} → 熱 {k_hot:.4f})—— §7.4b 那條迴路的"
+        "符號論證失效,整段分析要重寫,不要放寬本測試")
+    slope = np.log(k_hot / k_cold) / np.log(t_hot / t_cold)
+    assert 0.1 < slope < 0.5, f"d(log κ)/d(log T) = {slope:.3f},與記錄的 +0.227 不符"

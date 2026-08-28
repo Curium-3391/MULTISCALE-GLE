@@ -99,7 +99,10 @@ def test_toy_system_has_timescale_separation(toy):
     import numpy as np
     from mgle import gle as _gle
 
-    TAU_C = 0.3047                      # 實測值,見 docstring
+    # 實測值。**`τ_c` 隨溫度變**(§7.4b:`d(log τ_c)/d(log T) = -0.227`),此值量在
+    # 標準初態的 `T_f ≈ 0.78 k_BT`;平衡後 `τ_c` 會短約 5%,`κ` 相應大約 10%。
+    # 門檻 0.2 對這個差距有餘量,但引用這個數字時要記得它帶溫度。
+    TAU_C = 0.3047
     A = np.asarray(_gle.drift_matrix(toy.gle))
     tau_M = 1.0 / np.min(np.abs(np.linalg.eigvals(A).real))
     kappa = tau_M / TAU_C
