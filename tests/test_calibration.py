@@ -126,3 +126,111 @@ def test_toy_system_dt_window_is_order_two(toy):
     assert errs[-1] / toy.energy_scale < 1e-4, (
         f"最小步長的能量振幅仍達 {errs[-1]:.3g}(能標 {toy.energy_scale:.3g}),窗口偏大"
     )
+
+
+# ------------------------------------------------------------ 溫度判準的分辨力
+# T3 一開 `g > 0`,能量守恆就不再是驗收標準 —— 那是 INV-6 存在的整個理由。第一條
+# 驗收改成定態溫度,而溫度是本專案第一個**沒有精確守恆量可背書**的指標:收斂比能量
+# 守恆慢、雜訊大,而「溫度看起來對」與「溫度判準什麼都測不到」在 CI 面板上長得一樣。
+#
+# 規矩已經有了(§15.5、`max → rms` 那次):**換指標之前先驗指標。**
+# 下面四條是溫度判準的同構對照。體系取 §5.3 的參數化 `A = -LLᵀ + K`、`Σ = √(2kT)L`,
+# 此時定態協方差恰為 `P = kT·I`(可解析核對),故任何偏離都歸因得到來源。
+
+_L = np.array([[0.9, 0.0, 0.0], [0.3, 1.1, 0.0], [-0.2, 0.4, 0.8]])
+_K = np.array([[0.0, 0.7, -0.3], [-0.7, 0.0, 0.5], [0.3, -0.5, 0.0]])
+_A = -_L @ _L.T + _K
+_kT = 1.0
+_SIGMA = np.sqrt(2.0 * _kT) * _L
+_DT = 0.1044          # ≈ 0.1·τ_M,τ_M = 1/|λ_min(A)| = 1.044
+_P = _kT * np.eye(3)
+
+
+def _ratio(sigma, n, seed):
+    return stats.equipartition_ratio(
+        reference.ou_exact(_A, sigma, _DT, n, seed), _P)
+
+
+def test_temperature_target_is_the_analytic_stationary_covariance():
+    """前置:`Σ = √(2kT)L` 下定態協方差必須恰為 `kT·I`,否則下面三條沒有基準。"""
+    P = reference.ou_stationary_covariance(_A, _SIGMA)
+    assert np.max(np.abs(P - _P)) < 1e-12, P
+
+
+def test_temperature_ratio_does_not_false_alarm_on_a_correct_sampler():
+    """正對照:採樣器正確時 `|θ̂ - 1|` 必須待在雜訊底以內。
+
+    這條界定的是**誤報**那一側。n=50000 步、24 seeds 實測 `max|θ̂-1| = 0.028`,
+    此處取 12 seeds 並留一倍餘量。
+    """
+    dev = [abs(_ratio(_SIGMA, 50_000, s) - 1.0) for s in range(12)]
+    assert max(dev) < 0.06, f"正對照誤報:max|θ̂-1| = {max(dev):.4f}"
+
+
+def test_temperature_ratio_resolves_a_known_amplitude_bias():
+    """負對照(幅值):`Σ → √(1+δ)·Σ` 使定態溫度偏 `δ`,判準必須抓得到並抓得準。
+
+    **判準是歸因,不是顯著性**:`θ̂ - 1` 必須一階正比於 `δ`,斜率為 1。這與 §9.1
+    動量診斷用的是同一套邏輯 —— 顯著性沒有尺度,`z` 隨 `√n` 成長,測到的是軌跡長度。
+
+    分辨下限(實測,24 seeds,判準「`min_seeds(θ̂-1|δ) > max_seeds(|θ̂-1| |0)`」):
+
+    | 步數 n  | 可分辨的最小 δ |
+    |---------|---------------|
+    | 50,000  | 5%            |
+    | 200,000 | 3%            |
+    | 800,000 | 1%            |
+
+    `δ_min ∝ n^{-1/2}`。**T3 的軌跡長度由這張表決定,不是由「跑起來夠快」決定。**
+    """
+    deltas = (0.05, 0.10, 0.20)
+    got = [np.mean([_ratio(np.sqrt(1.0 + d) * _SIGMA, 50_000, 1000 + s) - 1.0
+                    for s in range(6)]) for d in deltas]
+    slope = np.polyfit(np.log(deltas), np.log(got), 1)[0]
+    assert 0.9 < slope < 1.1, f"θ̂-1 對 δ 不是一階:slope={slope:.3f}, got={got}"
+    for d, g in zip(deltas, got):
+        assert abs(g / d - 1.0) < 0.15, f"δ={d} 的歸因偏離:θ̂-1={g:.4f}"
+
+
+def test_temperature_ratio_is_blind_to_a_whole_class_of_structural_error():
+    """負對照(結構):`Σ` 不由 `L` 推導,而是獨立給定 —— INV-3 唯一逃逸口在溫度側。
+
+    **這條的結論是負面的,而且是本節最重要的一條**:純量溫度比對一整類結構誤差
+    **完全失明,且與軌跡長度無關**。任何滿足 `tr(ΔP) = 0` 的 `Σ` 偏差,`θ̂` 的期望值
+    恰為 1 —— 因為 `θ̂` 只看 `tr(Ĉ C⁻¹)`。
+
+    實測(50000 步,24 seeds):`c = 0.1` 與 `c = 0.3` 兩個相差三倍的結構誤差,
+    `mean(θ̂-1)` 分別是 `-0.0002` 與 `-0.0001`,而真實的 `P'` 對角已從
+    `[1,1,1]` 歪到 `[0.935, 0.869, 1.196]`。**加長軌跡不會讓它現形。**
+
+    `whitened_covariance_deviation` 看得到:同一組數字 `0.044` / `0.140`,
+    對上零假設的 `0.036`。所以 T3 的溫度驗收**必須兩個量並用** —— 只驗溫度比,
+    等於在 INV-3 的逃逸口上留一個「綠了什麼都不代表」的檢查(§15.13)。
+    """
+    from scipy.linalg import solve_continuous_lyapunov
+
+    def dP(E):
+        return solve_continuous_lyapunov(_A, -2.0 * _kT * E)
+
+    e1, e2 = np.diag([1.0, -1.0, 0.0]), np.diag([0.0, 1.0, -1.0])
+    blind = np.trace(dP(e2)) * e1 - np.trace(dP(e1)) * e2
+    blind /= np.linalg.norm(blind)
+    assert abs(np.trace(dP(blind))) < 1e-12, "盲方向構造失敗"
+
+    q = 2.0 * _kT * (_L @ _L.T + 0.3 * blind)
+    sigma = reference._psd_sqrt(q)
+    p_true = reference.ou_stationary_covariance(_A, sigma)
+    assert np.max(np.abs(np.diag(p_true) - 1.0)) > 0.1, "結構誤差太小,對照無意義"
+
+    x = [reference.ou_exact(_A, sigma, _DT, 50_000, 2000 + s) for s in range(8)]
+    ratios = [stats.equipartition_ratio(xi, _P) for xi in x]
+    structs = [stats.whitened_covariance_deviation(xi, _P) for xi in x]
+    null = [stats.whitened_covariance_deviation(
+        reference.ou_exact(_A, _SIGMA, _DT, 50_000, s), _P) for s in range(8)]
+
+    assert abs(np.mean(ratios) - 1.0) < 0.01, (
+        f"溫度比意外看見了這個誤差(mean={np.mean(ratios):.4f})—— "
+        "盲方向的構造或 equipartition_ratio 的定義變了,本測試的結論要重寫")
+    assert min(structs) > max(null) * 1.5, (
+        f"結構判準分不開:structs={np.round(structs,4).tolist()} "
+        f"null_max={max(null):.4f}")

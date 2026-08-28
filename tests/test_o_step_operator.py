@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import jax.scipy.linalg as jsl
@@ -266,3 +268,44 @@ def test_slot_covariance_stays_P_for_any_gamma(toy, port):
         rel = float(jnp.linalg.norm(residual[n_u:, n_u:])
                     / jnp.linalg.norm(joint[n_u:, n_u:]))
         assert rel < 1e-12, f"γ={gamma_value}:s 區塊殘差 {rel:.3e}"
+
+
+def test_port_metric_is_genuinely_singular_when_cells_coincide(toy):
+    """`G` 在單元線性相關時**真的**奇異 —— 所以回投用 `pinv` 而不是 `solve`。
+
+    這是 §15.10 **正型**的一條:把「為什麼不用 X」裡的那個「會壞」變成可執行的斷言。
+    決策理由寫在 docstring 裡會腐爛,寫成斷言就會在前提改變的那天變紅。
+
+    **與 `assign.tangent_solve` 那次的 `pinv → solve` 恰好相反,而且理由不同** ——
+    兩處都用過 `pinv`,一處後來換掉了,一處不能換:
+
+    | | 秩虧的來源 | 會不會消失 |
+    |---|---|---|
+    | `tangent_solve`(§4.3) | 平衡 OT 的 `(f+c, g-c)` **規範自由度** | **會** —— 分支 3 沒有這個自由度,故改用 `solve` |
+    | `G` 的回投(§5.3b) | 投影本身的**零空間**:`β` 的零空間是細粒內部運動,不在粗粒座標的像裡 | **不會** —— 結構性的 |
+
+    > 混淆兩者的代價是實質的:把這裡改成 `solve`,在單元重合的構型上會直接 NaN 或
+    > 給出一個任意大的 `Δπ`,而那個 `Δπ` 會經 `β` 回到 `p` 上 —— 症狀是能量爆掉,
+    > 不是溫度偏差。反過來把 `tangent_solve` 留在 `pinv`,只是白付一次 SVD。
+    """
+    n, M = toy.q0.shape[0], toy.cg.M_max
+    w = np.array(api.assignment_weights(
+        systems.make_frozen_model(toy).assignment, toy.q0), copy=True)
+    w[:, 1] = w[:, 0]                       # 兩個 slot 完全重合
+    w = w / w.sum(axis=1, keepdims=True)
+    model = dataclasses.replace(
+        systems.make_frozen_model(toy),
+        assignment=api.FrozenAssignment(w=jnp.asarray(w)))
+
+    _, G = integrator.port_metric(systems.initial_state(toy, jax.random.key(0)),
+                                 model)
+    sv = np.linalg.svd(np.asarray(G), compute_uv=False)
+    assert sv[-1] / sv[0] < 1e-12, (
+        f"單元重合時 `G` 仍是良態的(σ_min/σ_max = {sv[-1]/sv[0]:.3g})—— "
+        "`pinv` 那個決定的前提已經不成立,回頭看 §5.3b 而不是放寬本測試")
+
+    # pinv 在這個 G 上仍給出有界的回投;solve 不行
+    du = np.ones((M, 3))
+    assert np.all(np.isfinite(np.asarray(jnp.linalg.pinv(G)) @ du))
+    with pytest.raises(Exception):
+        np.linalg.solve(np.asarray(G), du)

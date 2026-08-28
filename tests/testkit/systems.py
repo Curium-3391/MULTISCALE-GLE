@@ -31,6 +31,7 @@ __all__ = [
     "make_dynamic_model",
     "make_t2b_model",
     "make_abandoned_anchor_cost",
+    "kinetic_temperatures",
     "occupancy_force_terms",
     "transition_band",
     "initial_state",
@@ -131,8 +132,25 @@ class ToySystem:
 
 
 def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
-                     d_s: int = 3, kT: float = 1.0) -> ToySystem:
-    """`N = prod(shape)` 個粒子的 3D 小簇。參數全部由 `seed` 決定,逐位可重現。"""
+                     d_s: int = 3, kT: float = 1.0,
+                     tau_M: float = 0.0305) -> ToySystem:
+    """`N = prod(shape)` 個粒子的 3D 小簇。參數全部由 `seed` 決定,逐位可重現。
+
+    `tau_M` 是**體系的記憶時標,不是可調的舒適度旋鈕**。預設值由 `κ = τ_M/τ_c ≈ 0.1`
+    反推:實測本體系的粗粒速度自相關時間 `τ_c ≈ 0.305`(`g ≡ 0` 軌跡,20000 步),
+    §7.2 要求 `κ ≪ 1`,故 `τ_M ≈ 0.03`。
+
+    > **原本這裡沒有這個參數,抽出來的 `L` 給出 `τ_M = 8.84`,即 `κ ≈ 29`。**
+    > 那不是精度不足,是體系落在 spec 自己的有效區之外 —— `κ ≫ 1` 時 §7.2 的
+    > 估計器不可信、時標分離不存在、T3 量的定態溫度不代表任何粗粒化情境。
+    > `g ≡ 0` 的 T0–T2b 完全感覺不到這件事,所以它可以一路潛伏到 T3。
+    >
+    > 順帶的好處是預算:溫度判準的分辨力由 `T/τ_M`(獨立樣本數)決定而非步數,
+    > `τ_M` 從 8.84 降到 0.03 使同樣步數的有效樣本多兩個數量級。
+    >
+    > **代價要記住**:`τ_M ≈ 6·Δt`(`Δt = 0.005`)。O 步精確故不影響穩定性(§14.3),
+    > 但耦合分裂誤差在 `τ_M` 尺度上只有 6 個取樣點。這不擋 T3,見 §14.2。
+    """
     rng = np.random.default_rng(seed)
     dim = 3
     grid = np.stack(np.meshgrid(*[np.arange(s, dtype=np.float64) for s in shape],
@@ -174,9 +192,30 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     lambda_floor = 0.2
     np.fill_diagonal(L, np.abs(np.diag(L)) + lambda_floor)
     K_raw = rng.normal(size=(d_s, d_s)) * 0.5
+    K = K_raw - K_raw.T
+
+    # ---- τ_M 校正:整體縮放 L 使 τ_M 落在 tau_M 指定的值 ----
+    # 原本這裡直接用抽出來的 L,得到 τ_M = 8.84,而實測 τ_c ≈ 0.305 ⟹ κ ≈ 29。
+    # §7.2 要求 κ ≪ 1,所以那組參數在 T3 之後是**體系本身違反 spec**,不是精度問題。
+    #
+    # 縮放而非重抽:`L → cL` **且** `K → c²K` 使 `A → c²A`,即 `s` 動力學的純時間
+    # 重標度 —— 譜整體乘 `c²`,`τ_M` 除以 `c²`,閉式、不必搜尋、不改變任何形狀。
+    #
+    # **兩者的冪次不同,這點容易寫錯**:`-LLᵀ` 是 `L` 的二次式而 `K` 是一次式,
+    # 若把 `K` 也只乘 `c`,`A` 就不是均勻縮放,可逆/不可逆兩塊的比例被改掉
+    # (振盪結構是 §11-4 的內容),而 `τ_M` 也不會落在目標值上 —— 第一版就是這樣
+    # 寫的,`τ_M` 差了 6.9 倍。
+    #
+    # **`g ≡ 0` 時這個縮放對 `(q, p)` 逐位無影響**,T1/T2 的數字必須完全不變。
+    # 若變了,那是 INV-4 滲漏 —— 比 T3 重要,停下來查。
+    # `test_qp_is_independent_of_s_and_noise_at_g_zero` 是釘住這件事的地方。
+    tau_M_raw = 1.0 / np.min(np.abs(np.linalg.eigvals(-L @ L.T + K).real))
+    scale = np.sqrt(tau_M_raw / tau_M)
+    L, K = L * scale, K * scale**2
+
     gle = api.GLEParams(
         L=jnp.asarray(L),
-        K=jnp.asarray(K_raw - K_raw.T),
+        K=jnp.asarray(K),
         C=jnp.asarray(rng.normal(size=(d_s, dim)) * 0.5),
         lambda_floor=lambda_floor,
     )
@@ -184,6 +223,34 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     return ToySystem(q0=q0, p0=p0, masses=masses, v_fine=v_fine, v_eff=v_eff,
                      cost_fn=cost_fn, frozen_w=frozen_w, cg=cg, gle=gle,
                      energy_scale=float(N) * kT)
+
+
+def kinetic_temperatures(state, model):
+    """`(T_f, T_u)` —— 細粒與粗粒的動能溫度,**都扣掉被凍結的總動量方向**。
+
+    總動量恆為零(§9.1 的初態設定)且守恆,所以它佔掉的 `dim` 個自由度**永遠是冷的**。
+    照 `3N` 與 `M·dim` 計自由度,兩個溫度各被低估一個不同的因子 —— 粗粒側更嚴重,
+    因為 `M = 6` 而 `N = 24`:`(M-1)/M = 0.833` 對上 `(N-1)/N = 0.958`。
+
+    > **實測這個修正把「平衡」與「不平衡」的結論整個翻過來**:未修正時標準初態的
+    > `T_u/T_f = 0.885`,看起來像能量分配不均;扣掉平移後是 `1.002`,即**均分成立**。
+    > 判準寫在比值上而自由度數錯了,誤差不會抵消 —— 它正是被量的那個東西。
+
+    平移方向在 `u` 空間是 `1_M ⊗ e_d`(均勻速度給出 `u_I = v·Σ_i β_iI ≈ v`),
+    投影在 `G⁻¹` 內積下做,與溫度用的二次型一致。
+    """
+    from mgle.integrator import port_metric
+
+    beta, G = port_metric(state, model)
+    n, dim = state.q.shape
+    M = G.shape[0]
+    u = (beta / model.masses[:, None]).T @ state.p
+    Gi = jnp.linalg.inv(G)
+    z = jnp.ones((M, 1))
+    u = u - (Gi @ z @ jnp.linalg.inv(z.T @ Gi @ z) @ z.T).T @ u
+    t_f = jnp.sum(state.p ** 2 / model.masses[:, None]) / ((n - 1) * dim)
+    t_u = jnp.sum(u * (Gi @ u)) / ((M - 1) * dim)
+    return t_f, t_u
 
 
 def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:

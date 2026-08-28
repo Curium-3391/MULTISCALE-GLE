@@ -81,3 +81,34 @@ def test_sample_s_is_deterministic_given_key(toy, key):
     assert np.array_equal(np.asarray(a), np.asarray(b))
     c = api.sample_s(jax.random.split(key)[0], toy.gle, toy.cg, (64, d_s))
     assert not np.array_equal(np.asarray(a), np.asarray(c))
+
+
+def test_toy_system_has_timescale_separation(toy):
+    """體系本身必須落在 spec 的有效區內:`κ = τ_M/τ_c ≪ 1`(§7.2)。
+
+    **這條驗的是玩具體系,不是 mgle。** 但它必須在 T0,因為 `g ≡ 0` 的各層對它
+    完全不敏感 —— `s` 脫耦,`τ_M` 取任何值 T1/T2 都照樣綠。違反因此可以一路潛伏到
+    T3,而 T3 量出來的定態溫度不會報錯,只是**不代表任何粗粒化情境**。
+
+    實測 `τ_c ≈ 0.305`(粗粒速度自相關,`g ≡ 0` 軌跡 20000 步 × `Δt = 0.005`,
+    積分至首次過零)。`τ_c` 由 `V_fine` 的剛度與質量決定,與 GLE 參數無關,故可
+    寫成常數;`V_fine` 一改就要重量。
+
+    > 建構時 `τ_M = 8.84` 曾給出 `κ ≈ 29`。修正見 `build_toy_system` 的 `tau_M`。
+    """
+    import numpy as np
+    from mgle import gle as _gle
+
+    TAU_C = 0.3047                      # 實測值,見 docstring
+    A = np.asarray(_gle.drift_matrix(toy.gle))
+    tau_M = 1.0 / np.min(np.abs(np.linalg.eigvals(A).real))
+    kappa = tau_M / TAU_C
+    assert kappa < 0.2, (
+        f"κ = τ_M/τ_c = {kappa:.2f}(τ_M = {tau_M:.4g})—— 體系沒有時標分離,"
+        "§7.2 的估計器不可信,T3 的定態溫度不代表任何粗粒化情境")
+    # 另一側:`τ_M` 不能塌到步長上。這**不是穩定性** —— O 步用精確指數傳播子,
+    # `Δt ≳ τ_M` 也不失穩(§14.3)—— 而是耦合分裂誤差在 `τ_M` 尺度上的取樣點數。
+    # 目前 `τ_M/Δt = 6.1`,**勉強**,已記進 §14.2 當作本體系的位置;低於 4 就該
+    # 重選 `τ_M` 或降 `Δt`,而不是放寬這條。
+    assert tau_M / 0.005 > 4.0, (
+        f"τ_M/Δt = {tau_M / 0.005:.1f} —— 記憶核在時間上不可解析,見 §14.2")
