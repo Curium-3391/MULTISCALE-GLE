@@ -31,6 +31,7 @@ __all__ = [
     "make_dynamic_model",
     "make_t2b_model",
     "make_abandoned_anchor_cost",
+    "kinetic_temperatures",
     "occupancy_force_terms",
     "transition_band",
     "initial_state",
@@ -222,6 +223,34 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     return ToySystem(q0=q0, p0=p0, masses=masses, v_fine=v_fine, v_eff=v_eff,
                      cost_fn=cost_fn, frozen_w=frozen_w, cg=cg, gle=gle,
                      energy_scale=float(N) * kT)
+
+
+def kinetic_temperatures(state, model):
+    """`(T_f, T_u)` —— 細粒與粗粒的動能溫度,**都扣掉被凍結的總動量方向**。
+
+    總動量恆為零(§9.1 的初態設定)且守恆,所以它佔掉的 `dim` 個自由度**永遠是冷的**。
+    照 `3N` 與 `M·dim` 計自由度,兩個溫度各被低估一個不同的因子 —— 粗粒側更嚴重,
+    因為 `M = 6` 而 `N = 24`:`(M-1)/M = 0.833` 對上 `(N-1)/N = 0.958`。
+
+    > **實測這個修正把「平衡」與「不平衡」的結論整個翻過來**:未修正時標準初態的
+    > `T_u/T_f = 0.885`,看起來像能量分配不均;扣掉平移後是 `1.002`,即**均分成立**。
+    > 判準寫在比值上而自由度數錯了,誤差不會抵消 —— 它正是被量的那個東西。
+
+    平移方向在 `u` 空間是 `1_M ⊗ e_d`(均勻速度給出 `u_I = v·Σ_i β_iI ≈ v`),
+    投影在 `G⁻¹` 內積下做,與溫度用的二次型一致。
+    """
+    from mgle.integrator import port_metric
+
+    beta, G = port_metric(state, model)
+    n, dim = state.q.shape
+    M = G.shape[0]
+    u = (beta / model.masses[:, None]).T @ state.p
+    Gi = jnp.linalg.inv(G)
+    z = jnp.ones((M, 1))
+    u = u - (Gi @ z @ jnp.linalg.inv(z.T @ Gi @ z) @ z.T).T @ u
+    t_f = jnp.sum(state.p ** 2 / model.masses[:, None]) / ((n - 1) * dim)
+    t_u = jnp.sum(u * (Gi @ u)) / ((M - 1) * dim)
+    return t_f, t_u
 
 
 def make_frozen_model(sys: ToySystem, *, g: float = 0.0) -> api.Model:

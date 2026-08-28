@@ -43,20 +43,13 @@ def _trajectory(toy, g, n=N_STEPS, burn=N_BURN, seed=0):
     model = systems.make_t2b_model(toy, BAND_DISTANCE, g=g)
     key = jax.random.key(seed)
     st = systems.initial_state(toy, key)
-    n_fine = 3 * toy.q0.shape[0]
 
     def step(carry, _):
         s, k = carry
         k, sub = jax.random.split(k)
         s = api.baoab_step(s, model, DT, sub)
-        beta, G = port_metric(s, model)
-        u = (beta / model.masses[:, None]).T @ s.p
-        return (s, k), (
-            s.s,
-            jnp.sum(u * jnp.linalg.solve(G, u)) / (G.shape[0] * u.shape[1]),
-            jnp.sum(s.p ** 2 / model.masses[:, None]) / n_fine,
-            coupling_gamma(s, model),
-        )
+        t_f, t_u = systems.kinetic_temperatures(s, model)
+        return (s, k), (s.s, t_u, t_f, coupling_gamma(s, model))
 
     _, out = jax.lax.scan(step, (st, key), None, length=n + burn)
     return tuple(np.asarray(o)[burn:] for o in out)
@@ -144,9 +137,14 @@ def test_coupling_warms_the_coarse_modes_toward_kT(coupled, uncoupled_control):
     §10 T3 寫的是「定態溫度 = 目標溫度」。實測發現那不是本層可達到的驗收:
 
     **GLE 只恆溫粗粒投影,不恆溫整個體系。** `γ` 只作用在 `range(β)` 上,細粒的內部
-    模完全沒有噪聲也沒有阻尼;它們只能經 `V_fine` 與粗粒模交換能量,而那個交換時標
-    **與 `τ_M` 無關**,由體系的非簡諧程度決定。實測 120000 步(600 時間單位)後
-    `T_f/k_BT` 從 0.76 爬到 0.80、`T_u/k_BT` 從 0.66 爬到 0.79 —— 方向對,但遠未到達。
+    模完全沒有噪聲也沒有阻尼,只能經 `V_fine` 與粗粒模交換能量。
+
+    **慢的不是那個交換 —— 那個很快(`τ_eq ≈ 5–10`,見下一條測試)。慢的是恆溫器本身**:
+    它要經 15 個粗粒自由度把 69 個自由度加熱到 `k_BT`,時標由 `g` 與 `γ` 決定
+    (§14.1 的 `τ_therm`)。實測本軌跡(200 時間單位)`T_u/k_BT` 由 0.826 爬到 0.934、
+    `T_f/k_BT` 由 0.803 爬到 0.833 —— 方向對,遠未到達。
+
+    > 陰性對照同一窗口只有 `+0.015`(哈密頓系統,無熱庫),耦合則 `+0.107`。
 
     > **所以「定態溫度 = k_BT」在這裡是一個關於平衡態的斷言,而測試量到的是弛豫中的
     > 瞬態。** 把它寫成數值判準,得到的要嘛是一個必然失敗的測試,要嘛是一個把容差放到
@@ -194,3 +192,50 @@ def test_g_zero_path_is_untouched_by_the_coupled_branch(toy, key):
                                                    dtype=st.s.dtype) @ chol.T
     assert jnp.array_equal(out.s, expected_s), (
         "g = 0 的 s 更新已不是定態公式的逐位結果 —— 耦合分支滲進了 g = 0 的路徑")
+
+
+@pytest.mark.slow
+def test_fine_and_coarse_equipartition_at_g_zero(toy):
+    """**`τ_eq` 存不存在** —— 問在「它是多少」之前。
+
+    `V_fine` 的彈簧項在 `r ≈ r₀` 附近幾乎是簡諧的,而純簡諧系統的簡正模之間永遠不
+    交換能量(`τ_eq = ∞`)。若本體系接近可積,`T_u/T_f` 的漸近值會**記得初始條件**,
+    那時「`τ_eq` 是多少」這個問題本身沒有意義,單一指數擬合會給出隨初態變動的數。
+
+    判定用同一總能量、不同**分配**的三組初態(粗粒分量乘 `a`,細粒分量配平),
+    `g = 0` 恆能,看漸近比值是否一致。實測(600 時間單位,末三段平均):
+
+    | `a` | 初態 | `T_u/T_f` |
+    |---|---|---|
+    | 0.3 | 冷粗粒 | 0.986 |
+    | 1.0 | Maxwell | 1.002 |
+    | 2.0 | 熱粗粒(粗粒佔全部動能的 90%)| 1.159 |
+
+    **結論:均分成立,`τ_eq` 存在且快** —— `a = 2.0` 的比值在 `t ≲ 10` 內就從 1.75
+    掉到 1.07,故 `τ_eq ≈ 5–10` 時間單位(約 1500 步)。極端初態留下約 15% 的殘差,
+    600 時間單位內不再衰減;它落在「弱不完全均分」而非「接近可積」那一側,但**T4 不該
+    從極端初態出發**。
+
+    這條測試只驗標準初態,因為那是所有其他測試用的初態;三組掃描是一次性的判定,
+    數字記在上面的表裡。
+    """
+    import jax
+    import jax.numpy as jnp
+
+    model = systems.make_t2b_model(toy, BAND_DISTANCE, g=0.0)
+    key = jax.random.key(1)
+    st = systems.initial_state(toy, jax.random.key(0))
+
+    def step(carry, _):
+        s, k = carry
+        k, sub = jax.random.split(k)
+        s = api.baoab_step(s, model, DT, sub)
+        return (s, k), systems.kinetic_temperatures(s, model)
+
+    n = 24_000                                        # 120 時間單位 ≫ τ_eq
+    _, (t_f, t_u) = jax.lax.scan(step, (st, key), None, length=n)
+    t_f, t_u = np.asarray(t_f), np.asarray(t_u)
+    ratio = float(t_u[n // 4:].mean() / t_f[n // 4:].mean())
+    assert abs(ratio - 1.0) < 0.08, (
+        f"T_u/T_f = {ratio:.4f} —— 粗粒投影與細粒內部模沒有均分。"
+        "T4 的 κ 估計要求殘差力自相關在定態上量,不均分意味著『定態』是初始條件的函數")
