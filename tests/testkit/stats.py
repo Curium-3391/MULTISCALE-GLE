@@ -21,7 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 
 __all__ = ["SlopeFit", "hac_slope", "convergence_order", "oscillation_amplitude",
-           "rms_deviation", "drift_fraction"]
+           "rms_deviation", "drift_fraction", "equipartition_ratio",
+           "whitened_covariance_deviation"]
 
 
 @dataclass(frozen=True)
@@ -153,3 +154,43 @@ def drift_fraction(fit: SlopeFit, t, scale: float) -> float:
     """
     t = np.asarray(t, dtype=np.float64).ravel()
     return float(abs(fit.slope) * (t[-1] - t[0]) / scale)
+
+
+# ---------------------------------------------------------------- 溫度判準
+# T3 起 `g > 0`,能量守恆不再是驗收標準(INV-6 的整個理由),第一條驗收改成定態溫度。
+# 溫度是本專案第一個**沒有精確守恆量可背書**的指標,故與 `rms_deviation` 那次一樣:
+# 換指標之前先驗指標。分辨力對照見 `tests/test_calibration.py`。
+#
+# 兩個量必須並用,理由不是保險,是**純量判準有一整個盲子空間**:
+# `equipartition_ratio` 只看 `tr(Ĉ C⁻¹)`,任何 `tr(ΔP) = 0` 的結構誤差它一律看不見,
+# 而且**與軌跡長度無關** —— 期望值就是 1。實測見校準層。
+
+
+def equipartition_ratio(samples, cov) -> float:
+    """`⟨xᵀC⁻¹x⟩ / d` —— 正確時為 1,協方差整體縮放 `(1+δ)` 時為 `1+δ`。
+
+    對 `x = p`、`C = k_BT·diag(m)` 這就是通常的溫度比 `⟨p²/m⟩/k_BT`;寫成一般形式是
+    為了同一支工具能量 `Cov(s) = P` 與 `Cov(u) = k_BT·G`(§10 T3 的三條驗收)。
+
+    **判準寫在量級與歸因上**:比的是 `|θ̂ - 1|` 對上校準層量出的分辨下限,不是 `z` 值。
+    顯著性判準在這裡會重蹈 §15.5 那三次 —— 樣本夠多時任何偏差都顯著。
+    """
+    X = np.asarray(samples, dtype=np.float64)
+    C = np.asarray(cov, dtype=np.float64)
+    d = C.shape[0]
+    return float(np.mean(np.einsum("ti,ij,tj->t", X, np.linalg.inv(C), X)) / d)
+
+
+def whitened_covariance_deviation(samples, cov) -> float:
+    """`‖C^{-1/2} Ĉ C^{-1/2} - I‖_F / √d` —— 純量溫度比看不見的那些方向。
+
+    量的是**結構**而非幅值:白化後的協方差偏離單位陣多少。`equipartition_ratio`
+    是它的跡的部分,故兩者不獨立,但**互不涵蓋** —— 前者對無跡的結構誤差完全失明。
+    """
+    X = np.asarray(samples, dtype=np.float64)
+    C = np.asarray(cov, dtype=np.float64)
+    d = C.shape[0]
+    w, V = np.linalg.eigh((C + C.T) / 2.0)
+    W = V @ np.diag(1.0 / np.sqrt(w)) @ V.T
+    dev = W @ (X.T @ X / X.shape[0]) @ W - np.eye(d)
+    return float(np.linalg.norm(dev) / np.sqrt(d))

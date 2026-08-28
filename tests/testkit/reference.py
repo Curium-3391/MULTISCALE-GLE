@@ -141,3 +141,60 @@ def verlet_custom_force(force_fn, energy_fn, q0, p0, masses, dt: float, n_steps:
                          np.asarray(Hs)])
     idx = np.arange(0, n_steps + 1, stride)
     return idx * dt, Hs[idx], (qf, pf)
+
+
+# ---------------------------------------------------------------- OU 精確採樣
+# 以下三個函式**刻意走 scipy 而不走 mgle**。校準層驗的就是「溫度判準有沒有分辨力」,
+# 若採樣器本身用被驗的那份 `stationary_covariance` / `coupled_o_step_operator`,
+# 一個寫錯的 `Σ` 會在採樣與判準兩側同時出現、彼此抵消,判準看起來完美無誤。
+# 這與 `test_van_loan_matches_stationary_formula` 那條刻意不經 scipy 是同一個原則的
+# 兩個方向:**互相驗證的兩份實作必須獨立**。
+
+
+def _psd_sqrt(M):
+    """對稱半正定平方根。不能用 Cholesky —— `Σ_Δ` 在 `Δt → 0` 或無噪聲子空間上奇異。"""
+    from scipy.linalg import eigh
+    w, V = eigh((M + M.T) / 2.0)
+    return V @ np.diag(np.sqrt(np.clip(w, 0.0, None))) @ V.T
+
+
+def ou_stationary_covariance(A, Sigma):
+    """解 `A P + P Aᵀ + Σ Σᵀ = 0`。
+
+    `Σ` 由呼叫端自由給定,**不強制 `Σ = √(2kT)L`** —— A 節的結構負對照要的正是
+    「`Σ` 獨立給定」這個 INV-3 逃逸口,採樣器不能替它把門關上。
+    """
+    from scipy.linalg import solve_continuous_lyapunov
+    A = np.asarray(A, dtype=np.float64)
+    Sigma = np.asarray(Sigma, dtype=np.float64)
+    return solve_continuous_lyapunov(A, -(Sigma @ Sigma.T))
+
+
+def ou_exact(A, Sigma, dt: float, n_steps: int, seed: int, burn: int = 200):
+    """常係數 OU 的**精確**離散傳播,無離散化誤差。
+
+    `x ← Φ x + R ξ`,`Φ = e^{AΔt}`,`R Rᵀ = ∫₀^Δt e^{Aτ}ΣΣᵀe^{Aᵀτ}dτ`(Van Loan)。
+
+    精確是刻意的:A 節要量的是**判準的統計分辨力**,積分器誤差混進來會把「判準測不到」
+    和「採樣器本身偏了」攪在一起 —— 那正是 T3 溫度判準最容易失效的方式。
+    """
+    from scipy.linalg import expm
+    A = np.asarray(A, dtype=np.float64)
+    Sigma = np.asarray(Sigma, dtype=np.float64)
+    n = A.shape[0]
+    Q = Sigma @ Sigma.T
+
+    block = np.zeros((2 * n, 2 * n))
+    block[:n, :n], block[:n, n:], block[n:, n:] = A, Q, -A.T
+    E = expm(block * dt)
+    Phi = E[:n, :n]
+    R = _psd_sqrt(E[:n, n:] @ Phi.T)
+
+    rng = np.random.default_rng(seed)
+    x = _psd_sqrt(ou_stationary_covariance(A, Sigma)) @ rng.standard_normal(n)
+    out = np.empty((n_steps, n))
+    for i in range(n_steps + burn):
+        x = Phi @ x + R @ rng.standard_normal(n)
+        if i >= burn:
+            out[i - burn] = x
+    return out
