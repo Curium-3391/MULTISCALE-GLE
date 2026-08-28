@@ -25,9 +25,11 @@ import jax.numpy as jnp
 import jax.scipy.linalg as jsl
 
 from mgle import gle as _gle
-from mgle.coarse import forces
+from mgle.assign import weights
+from mgle.coarse import cell_mass, forces
 
-__all__ = ["o_step_operator", "baoab_step"]
+__all__ = ["o_step_operator", "coupled_generator", "coupled_o_step_operator",
+           "port_metric", "baoab_step"]
 
 
 def _coupling_is_off(g) -> bool:
@@ -86,3 +88,92 @@ def baoab_step(state, model, dt: float, key):
     p = p + 0.5 * dt * forces(State(q=q, p=p, s=s), model)      # B
 
     return State(q=q, p=p, s=s)
+
+def port_metric(state, model):
+    """端口度量 `G_IJ = Σ_i β_iI β_iJ / m_i`,以及 `β_iI = w_iI/(m_I + ε_reg)`。
+
+    **SPEC 從未寫過這一步該長什麼樣。** §5.3 的耦合寫在 `Q̇` 上,而被積分的動量是
+    細粒度的 `p_i`;把 `p` 映到 `Q̇` 需要一個度量,把 `Cᵀ s` 的回投映回 `p` 也需要。
+    兩邊用**同一個** `β`,功率才逐點抵消(§5.3 的恆等式)——這是 INV-4 在離散側的形式。
+
+    `G` 在一步之內是常數(`q` 在 O 步被凍結),故可進 `expm`。
+    """
+    w = weights(model.assignment, state.q)
+    m = cell_mass(w)
+    beta = w / (m + model.cg.eps_reg)[None, :]
+    return beta, (beta / model.masses[:, None]).T @ beta
+
+
+def coupled_generator(gle, G, gamma):
+    """凍結 `q` 後 `(u, s)` 線性 SDE 的生成元,`u_I ≡ Q̇_I`。
+
+        u̇_I = -Σ_J G_IJ γ_J Cᵀ s_J
+        ṡ_I =  A s_I + γ_I C u_I
+
+    兩個非對角塊都用**同一個 `C`**:`u→s` 用 `C`,`s→u` 用 `Cᵀ`。`G = I`、`γ` 均勻時
+    兩者恰為負轉置,亦即該部分反對稱、不產生功率 —— 這是 §5.3 逐點抵消論證的離散形式,
+    也是 INV-3「禁止獨立的 `B`」在本層的可檢查後果:獨立的 `B` 會破壞這個負轉置關係。
+    """
+    A = _gle.drift_matrix(gle)
+    C = gle.C
+    M = gamma.shape[0]
+    d_s, dim = A.shape[0], C.shape[1]
+    n_u, n_s = M * dim, M * d_s
+
+    # A_us[(I,d),(J,a)] = -G[I,J]·γ[J]·C[a,d]
+    a_us = (-G[:, None, :, None] * gamma[None, None, :, None]
+            * C.T[None, :, None, :]).reshape(n_u, n_s)
+    # A_su[(I,a),(J,d)] = δ_IJ·γ[I]·C[a,d]
+    a_su = (gamma[:, None, None, None] * C[None, :, None, :]
+            * jnp.eye(M, dtype=G.dtype)[:, None, :, None]).reshape(n_s, n_u)
+
+    big = jnp.zeros((n_u + n_s, n_u + n_s), dtype=A.dtype)
+    big = big.at[:n_u, n_u:].set(a_us)
+    big = big.at[n_u:, :n_u].set(a_su)
+    big = big.at[n_u:, n_u:].set(jnp.kron(jnp.eye(M, dtype=A.dtype), A))
+    return big, n_u
+
+
+def coupled_o_step_operator(gle, kT: float, dt: float, G, gamma):
+    """耦合 O 步的精確傳播子 `(Φ, √Q, n_u)`,噪聲協方差走 **Van Loan 積分**。
+
+    **不可用 §6.2 的定態公式。** 那個公式要求聯合定態 `P` 存在;耦合之後聯合生成元
+    只是**半**負定 —— 正交於粗粒速度的細模在 O 步裡不被阻尼 —— Lyapunov 方程的解
+    因而不唯一,`P` 不存在。正確做法是直接積:
+
+        Q = ∫₀^Δt e^{A_big τ} K Kᵀ e^{A_bigᵀ τ} dτ = Φ₁₂ Φᵀ
+        其中 expm([[A_big, KKᵀ], [0, -A_bigᵀ]]·Δt) = [[Φ, Φ₁₂], [0, e^{-A_bigᵀΔt}]]
+
+    **定態公式是本式在 `γ → 0` 的退化情形,而且是恆等不是近似**:`P` 存在時
+    `d/dτ[e^{Aτ}Pe^{Aᵀτ}] = -e^{Aτ}ΣΣᵀe^{Aᵀτ}`,兩邊積分即得
+    `∫ = P - e^{AΔt}Pe^{AᵀΔt}`。實測相對差 8.6e-14。
+
+    `√Q` 用對稱特徵分解而非 Cholesky:`γ = 0` 時 `u` 區塊完全沒有噪聲,`Q` 在該區塊
+    奇異,Cholesky 會失敗。
+
+    > **本函數尚未接進 `baoab_step`。** `g > 0` 的積分屬 T3,未放行;此處只提供算子
+    > 本身與它的一致性守衛。`g ≡ 0` 仍走 `o_step_operator` 的定態公式,分派由**追蹤期
+    > 靜態分支**決定(`_coupling_is_off`)—— 一律改走 Van Loan 會在 `g = 0` 付出
+    > `expm` 的舍入,`test_qp_is_independent_of_s_and_noise_at_g_zero` 的逐位比對隨之失效。
+    """
+    A = _gle.drift_matrix(gle)
+    Sigma = _gle.diffusion_matrix(gle, kT)
+    big, n_u = coupled_generator(gle, G, gamma)
+    n = big.shape[0]
+    M = gamma.shape[0]
+
+    kkt = jnp.zeros((n, n), dtype=A.dtype)
+    kkt = kkt.at[n_u:, n_u:].set(jnp.kron(jnp.eye(M, dtype=A.dtype), Sigma @ Sigma.T))
+
+    zero = jnp.zeros((n, n), dtype=A.dtype)
+    expanded = jsl.expm(jnp.block([[big, kkt], [zero, -big.T]]) * dt)
+    phi = expanded[:n, :n]
+    q = expanded[:n, n:] @ phi.T
+    return phi, _psd_factor(q), n_u
+
+
+def _psd_factor(q):
+    """對稱 PSD 平方根。耦合後的噪聲協方差在 `u` 區塊奇異,不能用 Cholesky。"""
+    q = 0.5 * (q + q.T)
+    vals, vecs = jnp.linalg.eigh(q)
+    return vecs * jnp.sqrt(jnp.clip(vals, 0.0))

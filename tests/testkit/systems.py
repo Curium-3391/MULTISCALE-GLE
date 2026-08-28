@@ -162,7 +162,8 @@ def build_toy_system(seed: int = 20260827, *, shape=(2, 3, 4), M_max: int = 6,
     cg = api.CGParams(
         M_max=M_max,
         m_c=m_bar / 5.0,                 # §2.2 默認值建議
-        eps_reg=1e-3 * m_bar,
+        # eps_reg 不在此列 —— 它由 gamma_reg、m_c、delta_c 推導(§2.2)
+        gamma_reg=0.01,
         delta_c=1e-6,
         kT=kT,
     )

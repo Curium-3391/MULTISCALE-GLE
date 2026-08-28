@@ -61,6 +61,28 @@ def test_verlet_is_order_two_on_harmonic():
     assert 1.9 < order < 2.1, f"order={order:.3f}, errs={errs}"
 
 
+def test_rms_metric_separates_first_from_second_order():
+    """`rms_deviation` 必須能把一階和二階分開,否則它只是個比較平滑的雜訊。
+
+    收斂階的指標從 `max|ΔH|` 換成 `rms ΔH`,理由是散佈:同一個實作、四個不同體系,
+    `max` 擬合出的階橫跨 [1.911, 2.117],運氣差的抽樣低到 1.664;`rms` 橫跨
+    [1.909, 2.044],窄了四倍。但換指標不能只看散佈變窄 —— 平均掉雜訊的同時也可能
+    平均掉訊號,所以這裡用一個**已知一階**的對照證明它沒有。
+
+    辛 Euler 是正確的對照:有界(故「階」有定義)但一階。顯式 Euler 是發散的,
+    分不出階,只能拿來證明漂移偵測有分辨力(見上一條)。
+    """
+    dts = (0.08, 0.04, 0.02, 0.01)
+    second = [stats.rms_deviation(reference.harmonic_verlet(dt, 200.0)[1]) for dt in dts]
+    first = [stats.rms_deviation(reference.harmonic_symplectic_euler(dt, 200.0)[1])
+             for dt in dts]
+    order2 = stats.convergence_order(dts, second)
+    order1 = stats.convergence_order(dts, first)
+    assert 1.95 < order2 < 2.05, f"Verlet 的 rms 階 = {order2:.3f}"
+    assert 0.95 < order1 < 1.05, f"辛 Euler 的 rms 階 = {order1:.3f}"
+    assert order2 - order1 > 0.8, "rms 分不開一階與二階,它把訊號一起平均掉了"
+
+
 def test_verlet_has_no_secular_drift():
     """辛積分器:振盪有界,斜率不顯著。工具在這裡若報顯著,就是會誤殺 T1。"""
     t, H = reference.harmonic_verlet(0.02, 4000.0)

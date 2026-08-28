@@ -143,11 +143,16 @@ def test_energy_error_is_second_order_in_dt(toy, model, state0, key):
     測到 2 階等於同時確認了兩件事:力確實是某個 `H` 的梯度,且分裂是二階的。
     非保守的力會讓誤差隨步數累積而非有界振盪,階數擬合立刻不是 2。
     「斜率不顯著」只是陰性證據,單獨用很弱,故兩者並列。
+
+    收斂階的指標是 `rms ΔH` 而非 `max|ΔH|`。後者是單點極值,對「振盪的哪一相位落在
+    窗口裡」極度敏感:同一個實作、四個體系,`max` 擬合出的階橫跨 [1.911, 2.117],
+    運氣差的抽樣低到 1.664;`rms` 橫跨 [1.909, 2.044]。校準層另有一條證明 `rms`
+    沒有把訊號一起平均掉(辛 Euler 仍被判為一階)。
     """
     errs = []
     for dt in DT_SCAN:
         traj = systems.run_trajectory(model, state0, dt, int(round(T_SCAN / dt)), key)
-        errs.append(stats.oscillation_amplitude(traj.energy))
+        errs.append(stats.rms_deviation(traj.energy))
     order = stats.convergence_order(DT_SCAN, errs)
     assert 1.8 < order < 2.2, f"order={order:.3f}, errs={errs}"
 
@@ -174,7 +179,9 @@ EPS_SCAN = (2.0, 1.0, 0.5)
 
 def _model_with_eps(toy, scale: float):
     """同一個體系,只把 `ε_reg` 乘上 `scale`。"""
-    cg = dataclasses.replace(toy.cg, eps_reg=toy.cg.eps_reg * scale)
+    # ε_reg 已是推導量,無此欄位;掃描要走 gamma_reg —— 兩者嚴格成正比
+    # (ε_reg = max(γ·m(δ_c), ε_floor)),故 scale 的語意不變。
+    cg = dataclasses.replace(toy.cg, gamma_reg=toy.cg.gamma_reg * scale)
     return dataclasses.replace(systems.make_frozen_model(toy, g=0.0), cg=cg)
 
 

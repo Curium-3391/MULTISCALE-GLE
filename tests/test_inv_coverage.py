@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -23,43 +25,35 @@ import pytest
 from mgle import api
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="§2.2 建議的預設值不滿足 §2.2 自己的排序,差 5 倍且方向相反。"
-           "這是 spec 層級的待決事項,不是測試或體系參數的問題 —— 修好後本測試會 "
-           "XPASS,strict 使它算失敗,屆時請移除本標記改回真斷言。",
-)
-def test_three_scale_ordering_holds(toy):
-    """`ε_reg ≪ m(δ_c) ≪ m_c`(§2.2 設計規則 4)。
+def test_eps_reg_is_derived_not_a_free_parameter(toy):
+    """`ε_reg` 必須是**推導量**,不是可獨立設定的欄位(§2.2)。
 
-    三個量都已存在於 `CGParams`,只是先前只寫在 docstring 裡、沒有任何東西在檢查。
-    `m(δ_c)` 由 `h(m) = δ_c` 反解,對 `h = tanh²(m/m_c)` 得 `m_c·atanh(√δ_c)`。
+    **判準是「它是推導來的」,不是「排序成立」。** 這與 INV-3 的
+    `Σ = √(2k_BT)·L` 完全平行:現在沒有人去斷言 `Σ` 滿足 Lyapunov,而是斷言 `Σ`
+    由 `L` 推 —— 排序成立是推導的推論,不需要單獨測。
 
-    **一檢查就發現排序不成立,而且是結構性的。** §2.2 建議
-    `m_c = m̄/5`、`ε_reg = 10⁻³·m̄`、`δ_c = 10⁻⁶`,並宣稱「三者滿足上述排序」。
-    以 `m_c` 為單位:
-
-        ε_reg  = 10⁻³·m̄ = 5×10⁻³·m_c
-        m(δ_c) ≈ √δ_c·m_c = 10⁻³·m_c
-        ⟹ ε_reg / m(δ_c) = 5   —— 與 m̄ 無關,要求「≪」而實得「>」
-
-    修法只有一個方向可行:放大 `δ_c` 需 `δ_c ≫ 0.25`,對一個跳過門檻而言荒謬;
-    只能壓小 `ε_reg` 至 `≲ 2×10⁻⁵·m̄`,即比建議值小 50 倍。壓小 `ε_reg` 不傷別處 ——
-    §11-5 的平移破缺是 `O(ε_reg/m_c)`,更小只會更好,而 §2.2 已註明
-    `ε_reg → 0` 不發散。
-
-    排序壞掉的後果不會報錯:`ε_reg ≳ m(δ_c)` 時,落在跳過區 `h < δ_c` 的單元其
-    `Q = μ/(m+ε_reg)` 由正則項主導而非由質量主導 —— 座標本身失去意義。目前
-    `h < δ_c` 的跳過尚未實作,故此違反暫時沒有觀測後果;實作那天就會有。
+    **這條先前是 `xfail`,原因是排序真的不成立。** §2.2 建議
+    `m_c = m̄/5`、`ε_reg = 10⁻³·m̄`、`δ_c = 10⁻⁶`,並宣稱三者滿足排序;代進去得
+    `ε_reg/m(δ_c) = 5`,要求「≪」而實得「>」,且與 `m̄` 無關。挑一個新常數只是把同一個
+    自由度換個值,它仍然可以設錯而且不會報錯。故改為由構造保證,`xfail` 隨之取消。
     """
     cg = toy.cg
-    m_delta = cg.m_c * float(np.arctanh(np.sqrt(cg.delta_c)))
-    assert cg.eps_reg < 0.1 * m_delta, (
-        f"ε_reg = {cg.eps_reg:.3e} 未遠小於 m(δ_c) = {m_delta:.3e}"
+    field_names = {f.name for f in dataclasses.fields(cg)}
+    assert "eps_reg" not in field_names, (
+        f"eps_reg 仍是建構欄位:{sorted(field_names)} —— 自由度沒有被消掉"
     )
-    assert m_delta < 0.1 * cg.m_c, (
-        f"m(δ_c) = {m_delta:.3e} 未遠小於 m_c = {cg.m_c:.3e}"
-    )
+    with pytest.raises(TypeError):
+        dataclasses.replace(cg, eps_reg=1.0)
+
+    # 隨 δ_c 自動移動:ε_reg ∝ m(δ_c) = m_c·atanh(√δ_c)
+    scaled = dataclasses.replace(cg, delta_c=cg.delta_c * 4.0)
+    ratio = scaled.eps_reg / cg.eps_reg
+    expected = scaled.m_delta_c / cg.m_delta_c
+    assert abs(ratio - expected) < 1e-9 * expected, f"{ratio} vs {expected}"
+    assert abs(ratio - 2.0) < 1e-3, f"δ_c 乘 4 應使 ε_reg 約乘 2(√),實得 {ratio}"
+
+    # 排序成立是推論,不是被斷言出來的
+    assert cg.eps_reg < 0.05 * cg.m_delta_c < cg.m_c
 
 
 @pytest.mark.xfail(
@@ -85,11 +79,14 @@ def test_gamma_kernel_uses_one_and_the_same_C(toy):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="`h < δ_c` 的跳過尚未實作(INV-8 的計算優化部分),"
-           "`CGParams.delta_c` 目前在 src/ 除欄位宣告零使用。"
-           "落地時本測試要驗:跳過對能量收支的貢獻在容差以下,且保守力層 V_eff "
-           "仍對全部 M_max 個 slot 計算 —— 後者一併跳過是比溫度漂移更基礎的破壞。",
+    reason="GLE 耦合層的跳過尚未實作(INV-8 的計算優化部分)。"
+           "落地時判準必須寫在**被忽略的量**上:γ_I·‖Cᵀs_I‖ < δ_Γ,**不是** h < δ_c —— "
+           "h 線性進 V_eff 但只有 √h 進耦合,寫在 h 上會差一個平方根,"
+           "而且 ‖s‖ 大的單元會被錯誤跳過。δ_Γ 與保守力層的 δ_V 是兩個獨立容差,"
+           "δ_Γ = δ_V² 只是兩者恰好相等時的特例,不得寫死(spec §2.1)。"
+           "另需驗:保守力層 V_eff 仍對全部 M_max 個 slot 計算 —— "
+           "一併跳過是比溫度漂移更基礎的破壞。",
 )
-def test_delta_c_skip_is_below_the_energy_tolerance(toy):
-    """INV-8 的跳過條款:僅允許在 `h(m_I) < δ_c` 處跳過 GLE 耦合。"""
-    raise NotImplementedError("§2.1 的 h < δ_c 跳過")
+def test_gle_skip_criterion_is_on_the_product(toy):
+    """INV-8 的跳過條款:判準在 `γ_I·‖Cᵀs_I‖ < δ_Γ`,不在 `h` 上。"""
+    raise NotImplementedError("§2.1 的 GLE 耦合層跳過")
