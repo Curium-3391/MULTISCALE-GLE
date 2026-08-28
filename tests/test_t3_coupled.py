@@ -1,8 +1,12 @@
 """T3 —— 固定 `g > 0`:**耦合確實在把能量泵向 `k_BT`,且不過衝**(§10 T3)。
 
-驗收標準的名稱在本層落地時改過:原本寫「定態溫度 = 目標溫度」,而那描述的是一件在
-合理時間內不會發生的事(見 `test_coupling_warms_the_coarse_modes_toward_kT`)。
-標題留著會讓人以為溫度已經驗過了 —— §15.14 那個形狀的標題層變體。
+**「溫度被泵向 `k_BT`」目前沒有證據,相關斷言已移除。** 先前有一條測試斷言耦合軌跡
+比 `g = 0` 對照升溫更多(`+0.107` 對 `+0.015`),它跑在 `Δt = 0.005`;在收斂的
+`Δt = 0.0025` 上,耦合 `+0.027`、對照 `+0.066`,**符號翻轉**,兩者都落在窗口雜訊裡。
+那條測試是假陽性,已刪。詳見 §10 T3 與 §15.15。
+
+留下的是「不得過衝超過 `k_BT`」—— 它有支持,也是 §7.4b 那條迴路的守衛。但要記得
+**沒有過衝不等於升溫已被觀測到**。
 
 **能量守恆在這一層失效**,那是 INV-6 存在的整個理由。驗收改成定態統計,而統計判準
 的分辨力已在 calibration 層量過 —— 沒有那一步,這裡的每個「通過」都無從判斷是實作對
@@ -12,9 +16,10 @@
 
 | 驗收 | 現在的地位 |
 |---|---|
-| `Cov(s_I) = P` 對時變 `γ` | **本層唯一的強判準**,有解析基準且立即成立 |
+| `Cov(s_I) = P` 對時變 `γ` | **本層唯一的強判準**,有解析基準,且已驗明對 `Δt` 不敏感 |
 | `γ` 確實隨軌跡變 | 前置條件 —— 它若不成立,上面那條退化成固定 `γ` 的測試 |
-| 定態溫度 = `k_BT` | **只能驗方向,不能驗數值** —— 理由見該測試 |
+| `g > 0` 需要更細的 `Δt` | **可重現的實測要求**,見 `test_g_positive_needs_a_finer_step_than_T1_T2` |
+| 溫度被泵向 `k_BT` | **未建立,已移除斷言** —— 見下
 """
 
 from __future__ import annotations
@@ -28,9 +33,18 @@ from testkit import stats, systems
 
 pytestmark = pytest.mark.t3
 
-DT = 0.005
-N_STEPS = 40_000
-N_BURN = 4_000
+# **`Δt = 0.005` 在 `g > 0` 下不可用**,見 `test_g_positive_needs_a_finer_step`。
+# T1/T2 的窗口是照 `V_fine` 的剛度選的,而 `g ≡ 0` 時 O 步對 `(q,p)` 是嚴格恆等映射,
+# 耦合的分裂誤差根本不存在(§14.2 的「來源二」)。`γ ~ 0.5` 之後它就吃掉餘量:
+# 同一段物理時間,`Δt = 0.005` 把 `T_f` 撐高約 0.04、`T_u` 撐高約 0.10。
+DT = 0.0025
+N_STEPS = 80_000          # 200 時間單位。**不可再短** —— 過渡帶穿越是稀有事件,
+                          # 120 單位的窗口只抓到 2.9 倍的 γ 動態範圍,200 單位抓到 45 倍
+N_BURN = 8_000
+
+# `g ≡ 0` 的兩條(均分判定、κ 對溫度)沿用 T1/T2 的步長:那條路徑的 O 步對 `(q,p)`
+# 是嚴格恆等映射,**耦合的分裂誤差不存在**,收緊 `Δt` 只是白付一倍時間。
+DT_G_ZERO = 0.005
 G_FIXED = 0.3
 BAND_DISTANCE = 3.0      # T2b 的幾何拋棄構型:一個單元真的落在過渡帶內
 
@@ -58,12 +72,6 @@ def _trajectory(toy, g, n=N_STEPS, burn=N_BURN, seed=0):
 @pytest.fixture(scope="module")
 def coupled(toy):
     return _trajectory(toy, G_FIXED)
-
-
-@pytest.fixture(scope="module")
-def uncoupled_control(toy):
-    """同一初態、同一 key,只有 `g = 0` —— 恆溫器的陰性對照。"""
-    return _trajectory(toy, 0.0)
 
 
 # ---------------------------------------------------------------- 前置條件
@@ -131,44 +139,75 @@ def test_slot_covariance_is_P_under_time_varying_gamma(toy, coupled):
 # ---------------------------------------------------------------- 只驗方向
 
 @pytest.mark.slow
-def test_coupling_warms_the_coarse_modes_toward_kT(coupled, uncoupled_control):
-    """恆溫器**方向**正確 —— 這一條刻意不驗數值,理由要寫清楚。
+def test_coarse_temperature_does_not_overshoot_kT(coupled):
+    """不得過衝超過 `k_BT` —— 這是先前那條升溫測試裡**唯一有支持**的斷言,故單獨留下。
 
-    §10 T3 寫的是「定態溫度 = 目標溫度」。實測發現那不是本層可達到的驗收:
+    它原本是為「FDT 補噪過量」寫的,而 §7.4b 之後它同時守著那條慢迴路:過衝正是
+    「`T*` 依賴 `g`」的觀測形式,而 `T*` 與 `g` 無關靠的是 FDT 成立(§6.2)。
 
-    **GLE 只恆溫粗粒投影,不恆溫整個體系。** `γ` 只作用在 `range(β)` 上,細粒的內部
-    模完全沒有噪聲也沒有阻尼,只能經 `V_fine` 與粗粒模交換能量。
-
-    **慢的不是那個交換 —— 那個很快(`τ_eq ≈ 5–10`,見下一條測試)。慢的是恆溫器本身**:
-    它要經 15 個粗粒自由度把 69 個自由度加熱到 `k_BT`,時標由 `g` 與 `γ` 決定
-    (§14.1 的 `τ_therm`)。實測本軌跡(200 時間單位)`T_u/k_BT` 由 0.826 爬到 0.934、
-    `T_f/k_BT` 由 0.803 爬到 0.833 —— 方向對,遠未到達。
-
-    > 陰性對照同一窗口只有 `+0.015`(哈密頓系統,無熱庫),耦合則 `+0.107`。
-
-    > **所以「定態溫度 = k_BT」在這裡是一個關於平衡態的斷言,而測試量到的是弛豫中的
-    > 瞬態。** 把它寫成數值判準,得到的要嘛是一個必然失敗的測試,要嘛是一個把容差放到
-    > 沒有內容的測試(§15.14)。改驗方向,並附陰性對照。
-
-    陰性對照是同一初態、同一 key 的 `g = 0` 軌跡:哈密頓系統,`T_u` 無趨勢。
+    > **沒有過衝不等於升溫已被觀測到。** 同一條測試先前還斷言「耦合升溫多於 `g = 0`
+    > 對照」,那條在收斂的 `Δt` 上符號翻轉,已刪(§15.15)。留下的這條只說溫度沒有
+    > 跑到 `k_BT` 之上,它不是「恆溫器在作用」的證據。
     """
-    _, tu_on, tf_on, _ = coupled
-    _, tu_off, tf_off, _ = uncoupled_control
-    half = len(tu_on) // 2
+    _, t_u, t_f, _ = coupled
+    assert float(t_u.mean()) < 1.2, (
+        f"粗粒溫度 {t_u.mean():.3f} 已超過 k_BT 甚多 —— 過衝表示 FDT 補噪過量,"
+        "或 `T*` 依賴 `g`(§7.4b)")
+    assert float(t_f.mean()) < 1.2, f"細粒溫度 {t_f.mean():.3f} 過衝"
 
-    rise_on = float(tu_on[half:].mean() - tu_on[:half].mean())
-    rise_off = float(tu_off[half:].mean() - tu_off[:half].mean())
-    assert rise_on > 0.05, (
-        f"耦合開啟後粗粒溫度未上升(Δ = {rise_on:+.4f})—— 恆溫器沒有在作用")
-    assert rise_on > rise_off + 0.05, (
-        f"耦合與陰性對照的升溫無法區分:on {rise_on:+.4f} vs off {rise_off:+.4f}")
-    assert float(tu_on.mean()) < 1.2, (
-        f"粗粒溫度 {tu_on.mean():.3f} 已超過 k_BT 甚多 —— 過衝表示 FDT 補噪過量,"
-        "不是弛豫未完成")
 
-    # 細粒側跟著升,證明能量確實經 V_fine 傳出去而不是只堆在粗粒投影裡
-    assert float(tf_on[half:].mean() - tf_on[:half].mean()) > 0.0, (
-        "細粒溫度未跟隨上升 —— 能量堆在粗粒投影裡,端口回投可能寫錯")
+@pytest.mark.slow
+def test_g_positive_needs_a_finer_step_than_T1_T2(toy):
+    """`g > 0` 的可用步長是 `Δt ≤ 0.0025`,不是 T1/T2 校準出來的 0.005。
+
+    **這條是本層唯一從那次假陽性裡活下來的東西,所以它被釘成斷言。**
+
+    T1/T2 的步長窗口照 `V_fine` 的剛度選,而 `g ≡ 0` 時 O 步對 `(q,p)` 是**嚴格**恆等
+    映射 —— 耦合的分裂誤差不存在。`γ` 一大它就出現,而且**只出現在耦合那一條**:
+    `g = 0` 的對照走另一條路徑,完全沒有這個誤差。**偏差因此不對稱,不會在對照相減時
+    抵消**,這正是先前那條升溫測試失效的機制。
+
+    實測(固定物理時間 200 單位,後半段平均):
+
+    | `g` | `Δt` | `T_f` | `T_u` |
+    |---|---|---|---|
+    | 0.3 | 0.005 | 0.827 | 0.909 |
+    | 0.3 | 0.0025 | 0.783 | 0.828 |
+    | 0.3 | 0.00125 | 0.791 | 0.779 |
+    | 0.9 | 0.005 | 0.819 | 0.918 |
+    | 0.9 | 0.0025 | 0.785 | 0.792 |
+    | 0.9 | 0.00125 | 0.788 | 0.810 |
+
+    後兩個步長彼此一致,`0.005` 兩個 `g` 都偏高。**偏差不是大 `g` 專屬的。**
+    """
+    import jax
+    import jax.numpy as jnp
+
+    def mean_temps(dt, t_end=100.0, t_burn=10.0):
+        model = systems.make_t2b_model(toy, BAND_DISTANCE, g=G_FIXED)
+        st = systems.initial_state(toy, jax.random.key(0))
+
+        def step(carry, _):
+            c, k = carry
+            k, sub = jax.random.split(k)
+            c = api.baoab_step(c, model, dt, sub)
+            return (c, k), systems.kinetic_temperatures(c, model)
+
+        nb = int(round(t_burn / dt))
+        _, (t_f, t_u) = jax.lax.scan(step, (st, jax.random.key(0)), None,
+                                     length=int(round(t_end / dt)) + nb)
+        return float(np.asarray(t_f)[nb:].mean()), float(np.asarray(t_u)[nb:].mean())
+
+    coarse_f, _ = mean_temps(0.005, t_end=150.0)
+    fine_f, _ = mean_temps(0.0025, t_end=150.0)
+
+    # **偏差隨時間累積,不是固定偏移** —— 實測 100 單位差 0.014、200 單位差 0.044。
+    # 那表示粗步長在 `g > 0` 下持續**注入**能量,不只是把不動點挪一點;門檻因此要
+    # 連同窗口長度一起讀,縮短窗口會讓這條測試失去分辨力(120 單位那版就是這樣紅的)。
+    assert coarse_f - fine_f > 0.015, (
+        f"`Δt = 0.005` 與 `0.0025` 的 T_f 只差 {coarse_f - fine_f:+.4f}(150 時間單位)"
+        " —— 若真的收斂了,本層的步長要求與那段修訂記錄都要重寫,不要放寬本測試")
+    assert DT <= 0.0025, f"本層的 DT = {DT},超過收斂步長"
 
 
 @pytest.mark.slow
@@ -229,7 +268,7 @@ def test_fine_and_coarse_equipartition_at_g_zero(toy):
     def step(carry, _):
         s, k = carry
         k, sub = jax.random.split(k)
-        s = api.baoab_step(s, model, DT, sub)
+        s = api.baoab_step(s, model, DT_G_ZERO, sub)
         return (s, k), systems.kinetic_temperatures(s, model)
 
     n = 24_000                                        # 120 時間單位 ≫ τ_eq
@@ -280,7 +319,7 @@ def test_kappa_rises_with_temperature(toy):
         def step(carry, _):
             s, k = carry
             k, sub = jax.random.split(k)
-            s = api.baoab_step(s, model, DT, sub)
+            s = api.baoab_step(s, model, DT_G_ZERO, sub)
             beta, G = port_metric(s, model)
             t_f, _ = systems.kinetic_temperatures(s, model)
             return (s, k), ((beta / model.masses[:, None]).T @ s.p, t_f)
@@ -292,7 +331,8 @@ def test_kappa_rises_with_temperature(toy):
         acf = np.array([(u[:n - l] * u[l:]).sum(axis=1).mean() / c0
                         for l in range(0, 4000, 5)])
         cut = int(np.argmax(acf < 0)) if np.any(acf < 0) else len(acf)
-        return float(np.sum(acf[:cut]) * 5 * DT), float(np.asarray(t_f)[burn:].mean())
+        return (float(np.sum(acf[:cut]) * 5 * DT_G_ZERO),
+                float(np.asarray(t_f)[burn:].mean()))
 
     tc_cold, t_cold = tau_c(0.7)
     tc_hot, t_hot = tau_c(1.8)
